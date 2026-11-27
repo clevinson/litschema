@@ -933,11 +933,11 @@ def grade_flow(page, base: str, article: str) -> None:
           str(order.first.get_attribute("data-path")))
     marks = {
         b: page.locator(f'#panel-right .grade-mark[data-band="{b}"]').count()
-        for b in ("high", "check", "low", "cannot_verify")
+        for b in ("high", "medium", "low", "cannot_verify")
     }
     check("band markers render, none for high",
           marks["low"] == 1 and marks["cannot_verify"] == 1
-          and marks["check"] >= 1 and marks["high"] == 0, json.dumps(marks))
+          and marks["medium"] >= 1 and marks["high"] == 0, json.dumps(marks))
     check_cell = "measurements[0].unit"
     check("a row's grade covers its cells",
           page.locator(f'#panel-right tr[data-path="{check_cell}"] .grade-mark').count() == 1)
@@ -947,7 +947,6 @@ def grade_flow(page, base: str, article: str) -> None:
           chip_title.replace("\n", " | ")[:90])
 
     box = page.locator("#source-evidence-overlay")
-    evidence = page.locator("#source-evidence-overlay")
 
     def select(path: str) -> str:
         page.locator(f'#panel-right tr[data-path="{path}"] td.value-cell').first.click()
@@ -1120,7 +1119,7 @@ def version_1_grade_flow(page, base: str, article: str) -> None:
     with contextlib.suppress(Exception):
         page.wait_for_selector("#panel-right .grade-mark", timeout=10000)
     check("a partial verdict shows as check",
-          page.locator('#panel-right .grade-mark[data-band="check"]').count() == 1
+          page.locator('#panel-right .grade-mark[data-band="medium"]').count() == 1
           and page.locator('#panel-right .grade-mark[data-band="high"]').count() == 0)
     box = page.locator("#source-evidence-overlay")
     page.locator('#panel-right tr[data-path="site_name"] td.value-cell').first.click()

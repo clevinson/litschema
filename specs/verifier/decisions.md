@@ -278,9 +278,9 @@ auto-growing textarea in the cell; Enter still saves and Shift+Enter adds a
 line break. The evidence box groups the extraction's value, basis and note
 under "Extraction" and puts the grade below in its own "Independent grader"
 block ruled in its band colour, labelled with the grader model so a reader
-knows which model made the call. The `check` band displays as Medium: "Check"
-read as an instruction rather than a level. The stored key stays `check`, so
-grade files and exports don't change. Raw lines stops being a tab but stays the fallback when
+knows which model made the call. The `check` band becomes `medium`, in the
+app and in grade files: "Check" read as an instruction rather than a level.
+Grade files written before the rename need regrading. Raw lines stops being a tab but stays the fallback when
 rendering fails; a citation outside every rendered block points to the PDF.
 This supersedes "keep raw lines one click away" (2026-09-27). The Rendered
 tab is renamed Markdown, since it shows either the formatted text or that

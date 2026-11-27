@@ -550,7 +550,7 @@ def grade(
             total_cost += cost or 0.0
             summary = (
                 f"{len(outcome.record['fields'])} fields: "
-                f"{counts['low']} low, {counts['check']} check, "
+                f"{counts['low']} low, {counts['medium']} medium, "
                 f"{counts['cannot_verify']} can't verify"
             )
             tail = f"{outcome.record['grader']['model'] or model}"

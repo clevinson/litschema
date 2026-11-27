@@ -121,7 +121,7 @@ remove-only articles are included:
     "grade_id": "01M46C…",
     "model": "claude-opus-5-5",
     "flagged": 5,
-    "high": 35, "check": 3, "low": 1, "cannot_verify": 1
+    "high": 35, "medium": 3, "low": 1, "cannot_verify": 1
   },
   "fields": {
     "experiments[0]": {},

@@ -2358,7 +2358,7 @@
     letter-spacing: 0;
     text-transform: none;
   }
-  .evidence-check[data-band="check"] { border-left-color: var(--accent); }
+  .evidence-check[data-band="medium"] { border-left-color: var(--accent); }
   .evidence-check[data-band="low"] { border-left-color: var(--red); }
   .evidence-check[data-band="high"] { border-left-color: var(--green); }
   .evidence-grade {
@@ -2403,7 +2403,7 @@
     font-weight: 600;
     white-space: nowrap;
   }
-  .grade-band.band-check { color: var(--accent); }
+  .grade-band.band-medium { color: var(--accent); }
   .grade-band.band-low { color: var(--red); }
   .grade-band.band-cannot_verify { color: var(--text-dim); }
   .grade-band.band-high { color: var(--green); }
@@ -5424,9 +5424,8 @@ function gradeFor(path) {
 
 // Bands are derived by the server (`band` on each grade field) from the
 // thresholds in litschema.grading.BANDS.
-const FLAG_BANDS = new Set(["low", "check", "cannot_verify"]);
-// The stored band key stays `check` (specs/grading/spec.md); the app calls it Medium.
-const BAND_LABELS = { high: "High", check: "Medium", low: "Low", cannot_verify: "Can't verify" };
+const FLAG_BANDS = new Set(["low", "medium", "cannot_verify"]);
+const BAND_LABELS = { high: "High", medium: "Medium", low: "Low", cannot_verify: "Can't verify" };
 const BASIS_LABELS = {
   stated: "Stated",
   converted: "Converted",

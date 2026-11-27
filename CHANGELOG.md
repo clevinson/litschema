@@ -56,8 +56,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - `litschema export` refuses to write when an active run was extracted against
   an older schema, and names the articles. `--allow-stale` exports anyway. A
   run whose `article.md` changed since extraction exports with a warning. The
-  audit sidecar's new `drift` key says why each article is stale. Before this, a renamed slot made export exit 0
-  with the value and its reviewer correction missing from the CSV.
+  audit sidecar's new `drift` key says why each article is stale. Before this,
+  a renamed slot made export exit 0 with the value and its reviewer correction
+  missing from the CSV.
 - The review app marks articles whose `article.md` changed after their run
   was extracted, in the overview and above the document, since their line
   citations may point at other lines now. `/api/articles`, `/api/markdown` and
@@ -138,8 +139,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - The evidence box groups what the extraction said under "Extraction" and
   shows the grade in a separate "Independent grader" block that names the
   grader model and is ruled in its band colour.
-- The review app calls the `check` grade band Medium. Grade files keep the
-  `check` key.
+- The `check` grade band is now `medium`, in grade files, `grade` output and
+  the review app. Grade files from earlier versions need regrading.
 
 ### Removed
 

@@ -376,7 +376,7 @@ from the server (`band` on each field of `/api/grades`), so the app and
 `litschema grade` use the same thresholds.
 
 - Labels: the app shows the bands as High, Medium, Low, and Can't verify. The
-  stored `check` band reads as Medium.
+  stored keys are `high`, `medium`, `low` and `cannot_verify`.
 - Audit table: the Source cell carries a small band label. High shows nothing;
   medium is amber (`--accent`), low red (`--red`), can't verify grey
   (`--text-dim`). A table row graded as a whole shows the label once, in its
@@ -433,7 +433,7 @@ a derived `band`, or `null`, and
 `stale` lists the ids of newer grades ignored because their inputs changed. No
 run is 404; a corrupt grade file is 409. `/api/articles` carries a `grade`
 summary per article (`grade_id`, `created_at`, `model`, `flags`, `low`,
-`check`, `cannot_verify`) or `null`, and `grade_error` when the grade file is
+`medium`, `cannot_verify`) or `null`, and `grade_error` when the grade file is
 unreadable; a bad grade never fails the listing.
 
 `/api/settings` includes `project_name`, the project directory's name, for the

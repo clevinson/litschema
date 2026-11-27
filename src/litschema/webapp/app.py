@@ -264,7 +264,7 @@ def _grade_summary(run) -> tuple[dict | None, str | None]:
         "model": grader.get("model") or grader.get("requested_model"),
         "flags": sum(counts[name] for name in FLAG_BANDS),
         "low": counts["low"],
-        "check": counts["check"],
+        "medium": counts["medium"],
         "cannot_verify": counts["cannot_verify"],
     }, None
 
