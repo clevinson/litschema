@@ -18,14 +18,14 @@ Bands are derived from `confidence`, never stored per field:
 | band | confidence |
 |---|---|
 | `high` | >= 0.9 |
-| `check` | >= 0.6 and < 0.9 |
+| `medium` | >= 0.6 and < 0.9 |
 | `low` | < 0.6 |
 | `cannot_verify` | null |
 
 The thresholds live in `litschema.grading.BANDS` and are copied into each
 grade's `grader.bands`; readers use the grade's own `bands` when present, so a
 report and the app agree on an old grade after the thresholds move. Flags are
-`check`, `low`, and `cannot_verify`.
+`medium`, `low`, and `cannot_verify`.
 
 Runs and the active pointer are owned by `specs/article-store/spec.md`; the
 reasoning contract by `specs/extraction/spec.md`; how the verifier shows grades
@@ -176,7 +176,7 @@ ULID.
   "created_at": "…",
   "grader": {"harness": "claude-code", "harness_version": "2.1.283",
              "requested_model": "claude-haiku-4-5", "model": "claude-haiku-4-5",
-             "rubric_sha256": "sha256:…", "bands": {"high": 0.9, "check": 0.6},
+             "rubric_sha256": "sha256:…", "bands": {"high": 0.9, "medium": 0.6},
              "litschema_version": "…"},
   "inputs": {"extraction": "sha256:…", "reasoning": "sha256:…", "prepared_text": "sha256:…"},
   "fields": [{"path": "experiments[0].ph", "confidence": 0.72,

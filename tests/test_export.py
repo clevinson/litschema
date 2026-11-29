@@ -243,7 +243,7 @@ def test_export_audit_counts_grade_flags(tmp_path: Path) -> None:
 
     assert audit["smith-2024"]["grade"] == {
         "grade_id": "01G", "model": "m", "flagged": 2,
-        "high": 1, "check": 1, "low": 0, "cannot_verify": 1,
+        "high": 1, "medium": 1, "low": 0, "cannot_verify": 1,
     }
 
 

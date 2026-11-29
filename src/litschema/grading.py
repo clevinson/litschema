@@ -36,14 +36,14 @@ DEFAULT_MODEL = "claude-sonnet-5"
 HARNESSES = {"claude-code": DEFAULT_MODEL, "codex": None}
 DEFAULT_HARNESS = "claude-code"
 
-#: Lower bounds of the confidence bands; below `check` is `low`.
-BANDS = {"high": 0.9, "check": 0.6}
-BAND_NAMES = ("high", "check", "low", "cannot_verify")
-FLAG_BANDS = ("check", "low", "cannot_verify")
+#: Lower bounds of the confidence bands; below `medium` is `low`.
+BANDS = {"high": 0.9, "medium": 0.6}
+BAND_NAMES = ("high", "medium", "low", "cannot_verify")
+FLAG_BANDS = ("medium", "low", "cannot_verify")
 #: Version-1 grades stored a verdict; this is how each one displays.
 VERDICT_BANDS = {
     "supported": "high",
-    "partial": "check",
+    "partial": "medium",
     "unsupported": "low",
     "cannot_verify": "cannot_verify",
 }
@@ -167,8 +167,8 @@ def band_for(confidence: float | None, bands: dict | None = None) -> str:
     bands = bands or BANDS
     if confidence >= bands["high"]:
         return "high"
-    if confidence >= bands["check"]:
-        return "check"
+    if confidence >= bands["medium"]:
+        return "medium"
     return "low"
 
 

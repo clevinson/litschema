@@ -247,8 +247,8 @@ def test_parse_keeps_known_ids_and_lists_missing_ones() -> None:
     [
         (1.0, "high"),
         (0.9, "high"),
-        (0.89, "check"),
-        (0.6, "check"),
+        (0.89, "medium"),
+        (0.6, "medium"),
         (0.59, "low"),
         (0, "low"),
         (None, "cannot_verify"),
@@ -262,7 +262,7 @@ def test_bands_are_derived_from_confidence(confidence, band) -> None:
     ("verdict", "band"),
     [
         ("supported", "high"),
-        ("partial", "check"),
+        ("partial", "medium"),
         ("unsupported", "low"),
         ("cannot_verify", "cannot_verify"),
     ],
@@ -275,11 +275,11 @@ def test_version_1_verdicts_map_to_bands(verdict, band) -> None:
 
 def test_a_grade_uses_the_bands_it_was_stored_with() -> None:
     grade = {
-        "grader": {"bands": {"high": 0.8, "check": 0.5}},
+        "grader": {"bands": {"high": 0.8, "medium": 0.5}},
         "fields": [{"path": "a", "confidence": 0.85}, {"path": "b", "confidence": 0.55}],
     }
 
-    assert [f["band"] for f in grading.with_bands(grade)["fields"]] == ["high", "check"]
+    assert [f["band"] for f in grading.with_bands(grade)["fields"]] == ["high", "medium"]
 
 
 @pytest.mark.parametrize(
@@ -418,7 +418,7 @@ def test_grade_writes_a_grade_beside_the_run(project, fake_claude) -> None:
     result = _grade(project, ARTICLE)
 
     assert result.exit_code == 0, result.output + result.stderr
-    assert "8 fields: 1 low, 1 check, 1 can't verify" in result.output
+    assert "8 fields: 1 low, 1 medium, 1 can't verify" in result.output
     run = _run(project)
     [path] = list(grading.grades_dir(run).glob("*.json"))
     record = json.loads(path.read_text())
@@ -431,7 +431,7 @@ def test_grade_writes_a_grade_beside_the_run(project, fake_claude) -> None:
         "requested_model": "claude-sonnet-5",
         "model": "claude-test-1",
         "rubric_sha256": grading.RUBRIC_SHA256,
-        "bands": {"high": 0.9, "check": 0.6},
+        "bands": {"high": 0.9, "medium": 0.6},
         "litschema_version": record["grader"]["litschema_version"],
     }
     assert record["inputs"] == grading.input_hashes(run)
@@ -635,7 +635,7 @@ def test_grades_endpoint_reads_version_1_grades_as_bands(project, client) -> Non
 
     assert [(f["path"], f["band"]) for f in fields] == [
         ("site_name", "low"),
-        ("crops", "check"),
+        ("crops", "medium"),
         ("tillage", "cannot_verify"),
         ("replicates", "high"),
     ]
@@ -704,7 +704,7 @@ def test_listing_carries_flag_counts_from_the_current_grade(project, client) -> 
         "model": "m",
         "flags": 3,
         "low": 1,
-        "check": 1,
+        "medium": 1,
         "cannot_verify": 1,
     }
     assert by_id[ARTICLE]["grade_error"] is None

@@ -55,7 +55,7 @@ run is the current one.
 {
   "version": 2,
   "grader": {"harness": "claude-code", "model": "claude-sonnet-5",
-             "rubric_sha256": "sha256:…", "bands": {"high": 0.9, "check": 0.6}},
+             "rubric_sha256": "sha256:…", "bands": {"high": 0.9, "medium": 0.6}},
   "inputs": {"extraction": "sha256:…", "reasoning": "sha256:…",
              "prepared_text": "sha256:…"},
   "fields": [
