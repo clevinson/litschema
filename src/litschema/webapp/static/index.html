@@ -2394,7 +2394,7 @@
     color: var(--text-secondary);
   }
 
-  /* Grader bands: nothing for high, amber check, red low, grey can't verify. */
+  /* Grader bands: nothing for high, amber medium, red low, grey can't verify. */
   .grade-mark {
     display: block;
     margin-top: 2px;
@@ -4843,7 +4843,7 @@ function sectionSummaryHtml(basePath, depth) {
   if (c.verified) parts.push(`<span class="sum-verified">${c.verified} verified</span>`);
   if (c.edited) parts.push(`<span class="sum-edited">${c.edited} edited</span>`);
   if (c.unreviewed) parts.push(`<span>${c.unreviewed} unreviewed</span>`);
-  if (c.flagged) parts.push(`<span class="sum-flagged" title="Unreviewed fields graded low, check or can't verify">${c.flagged} ${c.flagged === 1 ? "flag" : "flags"}</span>`);
+  if (c.flagged) parts.push(`<span class="sum-flagged" title="Unreviewed fields graded low, medium or can't verify">${c.flagged} ${c.flagged === 1 ? "flag" : "flags"}</span>`);
   return `<button type="button" class="tv-section-summary" data-section-toggle="${basePath}" data-depth="${depth}" aria-label="Expand section">${parts.join("")}</button>`;
 }
 

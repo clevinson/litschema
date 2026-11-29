@@ -4,11 +4,11 @@
 litschema verify
 ```
 
-The app runs on `127.0.0.1` only and loads nothing from the network.
+The review app runs on `127.0.0.1` only and loads nothing from the network.
 
 ## Overview
 
-The overview lists every paper with its review progress, its flag count (check,
+The overview lists every paper with its review progress, its flag count (medium,
 low, and can't-verify values from the latest grade), and its status. You can
 filter by text or with an expression, and sort by any column. The filter and
 sort stay in the URL.
@@ -19,9 +19,11 @@ sort stay in the URL.
 
 The left pane shows the paper's prepared text with its tables and figures. The
 lines cited by the selected value are highlighted, and the PDF sits in a tab
-beside the text. The right pane lists the extracted values in document order.
-Each section collapses to a one-line summary of its review status, and a
-section whose fields are all reviewed starts collapsed.
+beside the text. If the text was re-converted after this run was extracted, a
+notice above it says so: the cited line numbers may be off. The right pane
+lists the extracted values in document order. Each section collapses to a
+one-line summary of its review status, and a section whose fields are all
+reviewed starts collapsed.
 
 ![Reviewing a paper](assets/audit.png)
 

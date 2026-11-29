@@ -24,8 +24,8 @@ Bands are derived from `confidence`, never stored per field:
 
 The thresholds live in `litschema.grading.BANDS` and are copied into each
 grade's `grader.bands`; readers use the grade's own `bands` when present, so a
-report and the app agree on an old grade after the thresholds move. Flags are
-`medium`, `low`, and `cannot_verify`.
+report and the review app agree on an old grade after the thresholds move.
+Flags are `medium`, `low`, and `cannot_verify`.
 
 Runs and the active pointer are owned by `specs/article-store/spec.md`; the
 reasoning contract by `specs/extraction/spec.md`; how the verifier shows grades
@@ -64,7 +64,7 @@ models:
 - Exit 0 when every requested run was graded with every field graded; 1
   otherwise, naming the articles that were not fully graded.
 
-Each graded run prints its low, check, and can't-verify counts, the reported model, the cost
+Each graded run prints its low, medium, and can't-verify counts, the reported model, the cost
 estimate, and wall time; `--all` ends with a total.
 
 ## The grader call
@@ -197,7 +197,7 @@ Field paths are canonical (no leading dot). `inputs` hashes the run's
 - A grade file that is not valid JSON or not a version 1 or 2 grade is
   corrupt; readers raise rather than skip it.
 - Version-1 grades stored `verdict`, `confidence`, and `reasoning` per field.
-  Readers map the verdict to a band (`supported` high, `partial` check,
+  Readers map the verdict to a band (`supported` high, `partial` medium,
   `unsupported` low, `cannot_verify` cannot_verify) and show no percentage,
   since that confidence was in the verdict.
 
