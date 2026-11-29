@@ -604,14 +604,14 @@
   }
 
   /* A mark, not a banner: the run is readable and its review still counts. */
-  #source-drift-warning {
+  .title-mark {
     position: relative;
     color: var(--amber, #d29922);
     font-size: 14px;
     line-height: 1;
   }
 
-  #source-drift-warning .mark-tip {
+  .title-mark .mark-tip {
     display: none;
     position: absolute;
     top: calc(100% + 6px);
@@ -630,8 +630,8 @@
     line-height: 1.45;
   }
 
-  #source-drift-warning:hover .mark-tip,
-  #source-drift-warning:focus .mark-tip { display: block; }
+  .title-mark:hover .mark-tip,
+  .title-mark:focus .mark-tip { display: block; }
 
   .review-actions {
     display: inline-flex;
@@ -2813,7 +2813,8 @@
         <div class="review-title-group">
           <div class="review-title-row">
             <h3 id="extraction-panel-title">Extraction Review</h3>
-            <span id="source-drift-warning" tabindex="0" hidden>&#9888;<span class="mark-tip" role="tooltip"></span></span>
+            <span id="source-drift-warning" class="title-mark" tabindex="0" hidden>&#9888;<span class="mark-tip" role="tooltip"></span></span>
+            <span id="curation-warning" class="title-mark" tabindex="0" hidden>&#9888;<span class="mark-tip" role="tooltip"></span></span>
           </div>
           <div class="review-progress-row">
             <span class="review-progress" id="review-progress" aria-live="polite"></span>
@@ -7045,7 +7046,7 @@ function activeRunId(articleId = state.currentId) {
 function annotationsUrl(articleId, suffix = "") {
   const runId = activeRunId(articleId);
   if (!runId) return null;
-  return `/api/annotations/${encodeURIComponent(articleId)}/${encodeURIComponent(runId)}${suffix}`;
+  return `/api/curation/${encodeURIComponent(articleId)}/${encodeURIComponent(runId)}${suffix}`;
 }
 
 async function saveAnnotation(path, extra = {}, options = {}) {
@@ -7208,7 +7209,7 @@ function renderReviewErrorBanner() {
     return;
   }
   el.textContent =
-    "\u26a0 This run's review file could not be read, so no review state is " +
+    "\u26a0 This article's curated file could not be read, so no review state is " +
     "shown or editable. Fix or remove it by hand: " + state.reviewError;
   el.style.display = "block";
 }
@@ -7220,14 +7221,37 @@ function fetchAnnotations(id) {
 }
 
 function applyAnnotationPayload(payload) {
-  // A corrupt review file is reported explicitly, never as "no reviews" —
-  // the two mean very different things to someone auditing a document.
+  // A corrupt curated file is reported explicitly, never as "no reviews".
   state.reviewError = payload?.review_error || null;
   state.annotations = {};
   for (const ann of (payload?.annotations || [])) {
     state.annotations[ann.path] = ann;
   }
+  state.curationUnlinked = payload?.unlinked || [];
+  state.curationUnfit = payload?.unfit || {};
   renderReviewErrorBanner();
+  renderCurationWarning();
+}
+
+function renderCurationWarning() {
+  const el = $("#curation-warning");
+  if (!el) return;
+  const unlinked = (state.curationUnlinked || []).length;
+  const unfit = Object.keys(state.curationUnfit || {}).length;
+  el.hidden = !unlinked && !unfit;
+  if (el.hidden) return;
+  const parts = [];
+  if (unfit) {
+    parts.push(`${unfit} approved value${unfit === 1 ? "" : "s"} no longer fit${unfit === 1 ? "s" : ""} ` +
+      "the schema and are left out of exports. `litschema validate` lists them.");
+  }
+  if (unlinked) {
+    parts.push(`${unlinked} approved list element${unlinked === 1 ? " is" : "s are"} from another ` +
+      "run and not linked to this one, so export will refuse this article.");
+  }
+  const text = parts.join(" ");
+  el.setAttribute("aria-label", text);
+  el.querySelector(".mark-tip").textContent = text;
 }
 
 async function loadAnnotations(id) {

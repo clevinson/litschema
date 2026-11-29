@@ -10,12 +10,12 @@ data/papers/<article-id>/
   prepared-text.json           how the PDF was converted, with hashes
   figures/                     images pulled from the PDF
   active-run.json              which run is current
+  curated.json                 the values you approved
   extraction-runs/<run-id>/
     agent-extraction.json      the values (valid against your schema)
     agent-reasoning.json       per value: cited lines, basis, note
     run.json                   input hashes, model, litschema version
     grades/<grade-id>.json     the grader's confidence per value
-    review.json                your verdicts
 ```
 
 It's all plain JSON, so you can diff it in git. You can commit everything

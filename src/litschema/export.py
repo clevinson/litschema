@@ -21,12 +21,12 @@ from .bib_metadata import read_bib_metadata
 from .config import LitSchemaConfig
 from .explore.loader import ReviewedRecord, _derive_columns, _identifier_slot, iter_reviewed_records
 from .grading import BAND_NAMES, FLAG_BANDS, band_counts, current_grade
-from .reviews import effective_extraction, review_progress
+from .reviews import review_progress
 from .runs import RunDrift, run_drift
 from .schema_resolution import (
     ResolvedExtractionSchema,
-    identifier_leaf_paths,
     resolve_extraction_schema,
+    root_identifier_path,
     schema_hash,
 )
 
@@ -43,6 +43,8 @@ class ExportSummary:
     schema_drift: int = 0
     source_drift: int = 0
     stale_articles: list[str] = field(default_factory=list)
+    unlinked_articles: list[str] = field(default_factory=list)
+    unfit_entries: int = 0
     audit: list[dict] = field(default_factory=list)
 
 
@@ -67,6 +69,27 @@ class StaleRunsError(Exception):
         )
 
 
+class UnlinkedElementsError(Exception):
+    """Some articles hold approved list elements the active run has no link to.
+
+    litschema cannot tell whether the run's own elements are the same things,
+    so exporting both could count an element twice. Nothing was written.
+    """
+
+    def __init__(self, summary: ExportSummary):
+        self.summary = summary
+        shown = ", ".join(summary.unlinked_articles[:5])
+        more = len(summary.unlinked_articles) - 5
+        if more > 0:
+            shown += f" and {more} more"
+        super().__init__(
+            f"{len(summary.unlinked_articles)} article(s) hold approved list elements "
+            f"with no link to the active run ({shown}). Link them, activate the run "
+            f"they were approved from, or pass --allow-unlinked to export both sets; "
+            f"--audit-output marks each unlinked element."
+        )
+
+
 def export_records(
     cfg: LitSchemaConfig,
     fmt: str,
@@ -74,6 +97,7 @@ def export_records(
     audit_out: TextIO | None = None,
     *,
     allow_stale: bool = False,
+    allow_unlinked: bool = False,
 ) -> ExportSummary:
     """Write the records to ``out`` and, when given, one audit record per article.
 
@@ -104,10 +128,15 @@ def export_records(
             summary.source_drift += 1
         if drift.schema:
             summary.stale_articles.append(item.article_id)
+        if item.unlinked:
+            summary.unlinked_articles.append(item.article_id)
+        summary.unfit_entries += len(item.unfit)
         summary.audit.append(audit)
 
     if summary.stale_articles and not allow_stale:
         raise StaleRunsError(summary)
+    if summary.unlinked_articles and not allow_unlinked:
+        raise UnlinkedElementsError(summary)
 
     if fmt == "jsonl":
         for item in items:
@@ -168,17 +197,15 @@ def audit_record(
         "review": _review_summary(schema, item),
         "grade": _grade_summary(run),
         "fields": item.fields,
+        "unlinked": item.unlinked,
+        "unfit": item.unfit,
     }
 
 
 def _review_summary(schema: ResolvedExtractionSchema, item: ReviewedRecord) -> dict:
-    # Same counting as the review app: identifier slots are identity, not
-    # review work, in both the raw and the effective extraction.
-    raw = json.loads(item.run.extraction.read_text())
-    effective = effective_extraction(item.run, item.fields) if item.fields else raw
-    exclude = identifier_leaf_paths(schema.view, schema.root_class, raw)
-    exclude |= identifier_leaf_paths(schema.view, schema.root_class, effective)
-    progress = review_progress(item.run, item.fields, exclude=exclude)
+    # Same counting as the review app: the root identifier is not review work.
+    root_id = root_identifier_path(schema.view, schema.root_class)
+    progress = review_progress(item.run, item.fields, exclude={root_id} if root_id else None)
     if progress["n_reviewed"] == 0:
         status = "unreviewed"
     elif progress["is_complete"]:

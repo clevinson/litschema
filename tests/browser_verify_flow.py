@@ -1,14 +1,14 @@
 """Browser flow check for `litschema verify` (not part of the pytest suite).
 
 Drives the auditing workflow and asserts BOTH halves of every action: what
-lands in review.json, and what the user actually sees. The second half matters
+lands in curated.json, and what the user actually sees. The second half matters
 — a stale version-1 key once left every field rendering as unreviewed while the
 writes succeeded with 200 OK, so file-only assertions passed while the app was
 unusable.
 
 It runs against a *copy* of a fixture project in a temp directory, and starts
 its own server against that copy. Nothing outside the temp directory is read or
-written. An earlier version deleted `review.json` across every run of a
+written. An earlier version deleted review files across every run of a
 hard-coded article in whatever project it was pointed at, while documenting
 itself as safe to run against a real one; review work is not reproducible and
 deleting it is not recoverable.
@@ -304,20 +304,17 @@ class Harness:
             shutil.rmtree(self.tmp, ignore_errors=True)
 
     def stored(self, article: str) -> dict:
-        """What landed on disk for this article's *active* run.
+        """The decisions on disk for this article, as its active run sees them.
 
-        Resolved through active-run.json rather than by globbing and taking the
-        first hit, which is unordered and can name an inactive run.
+        Read from curated.json through the product's own reader, keyed by the
+        active run's paths.
         """
-        # Through the project's configured store, not a hard-coded `data/papers`
-        # — a project may put its articles somewhere else, and this would then
-        # silently report "no reviews" for every assertion.
-        pointer = self.cfg.article_store_dir / article / "active-run.json"
-        if not pointer.is_file():
-            return {}
-        run_id = json.loads(pointer.read_text())["run_id"]
-        review = pointer.parent / "extraction-runs" / run_id / "review.json"
-        return json.loads(review.read_text())["fields"] if review.is_file() else {}
+        from litschema.articles import ArticleFiles
+        from litschema.reviews import read_reviews
+        from litschema.runs import active_run
+
+        run = active_run(ArticleFiles(self.cfg, article))
+        return read_reviews(run) if run is not None else {}
 
 
 def api(base: str, path: str):
@@ -792,7 +789,7 @@ def run_flow(harness: Harness) -> None:
         injecting_failures = True
         # Break the write path, then bulk-verify a section. Silence here is the
         # failure mode that matters: the section looks done and is not.
-        page.route("**/api/annotations/**", lambda route: route.abort()
+        page.route("**/api/curation/**", lambda route: route.abort()
                    if route.request.method == "PUT" else route.continue_())
         broken = next((i for i in range(toggles.count()) if not toggles.nth(i).is_disabled()), None)
         if broken is not None:
@@ -803,7 +800,7 @@ def run_flow(harness: Harness) -> None:
             check("and marked as an error, not neutral chatter",
                   page.locator("#save-status").get_attribute("data-status") == "error",
                   str(page.locator("#save-status").get_attribute("data-status")))
-        page.unroute("**/api/annotations/**")
+        page.unroute("**/api/curation/**")
         page.wait_for_timeout(300)
         injecting_failures = False
 

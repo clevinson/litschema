@@ -277,7 +277,7 @@ def test_doctor_reports_unattributed_reviews_only_inside_a_repo(
     from typer.testing import CliRunner
 
     from litschema import cli
-    from tests.helpers import TEST_RUN_ID, publish_test_run
+    from tests.helpers import publish_test_run, review_test_run
 
     project = tmp_path / "proj"
     (project / "schema").mkdir(parents=True)
@@ -293,10 +293,7 @@ def test_doctor_reports_unattributed_reviews_only_inside_a_repo(
     article.mkdir(parents=True)
     (article / "article-metadata.json").write_text(_json.dumps({"id": "a"}))
     publish_test_run(article, {"article_id": "a", "title": "T"})
-    run_dir = article / "extraction-runs" / TEST_RUN_ID
-    (run_dir / "review.json").write_text(
-        _json.dumps({"version": 2, "fields": {"title": {}}})
-    )
+    review_test_run(article, {"title": {}})
     args = ["--config", str(project / "litschema.yaml"), "doctor"]
     runner = CliRunner()
 

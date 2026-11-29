@@ -66,21 +66,36 @@ run is the current one.
 }
 ```
 
-## `review.json`
+## `curated.json`
 
-One entry per reviewed value. An empty entry means verified. `override`
-replaces, removes, or adds a value.
+One file per article, holding what a person approved. `values` has one entry
+per approved value, with the run it was approved from. `elements` gives each
+list element a permanent ID and links it to its position in a run, so paths
+do not depend on one run's ordering. A removed element is marked, and an
+element a person added carries its whole value.
 
 ```json
 {
-  "version": 2,
-  "fields": {
-    "experiments[0]": {},
-    "experiments[0].ph": {
-      "override": {"op": "replace", "value": 6.5},
-      "note": "table 2 corrects the prose"
+  "version": 1,
+  "elements": {
+    "experiments[kfqzmbtx]": {
+      "origins": [{"run": "01J2Q4Y7…", "path": "experiments[0]"}]
     },
-    "experiments[1].yield": {"override": {"op": "remove"}}
+    "experiments[pdwhcvsa]": {
+      "origins": [{"run": "01J2Q4Y7…", "path": "experiments[1]"}],
+      "removed": true
+    }
+  },
+  "values": {
+    "site_name": {"value": "Nsukka Research Farm", "source": "01J2Q4Y7…"},
+    "experiments[kfqzmbtx].ph": {
+      "value": 6.5, "source": "01J2Q4Y7…",
+      "note": "table 2 corrects the prose"
+    }
   }
 }
 ```
+
+Review state is not stored. A value is verified when the run's value equals
+the approved one and corrected when it differs, for whichever run you compare.
+`litschema validate` checks the file after a hand edit.
