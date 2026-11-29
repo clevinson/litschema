@@ -753,6 +753,13 @@
   .save-status[data-status="saving"] { color: var(--text-dim); }
   .save-status[data-status="saved"] { color: var(--green, #3fb950); }
   .save-status[data-status="error"] { color: var(--red, #f85149); font-weight: 500; }
+  .flag-jump {
+    font: inherit; font-size: 11px; font-family: var(--font-sans);
+    color: var(--accent); background: none; cursor: pointer;
+    border: 1px solid var(--accent); border-radius: 10px; padding: 1px 8px;
+    white-space: nowrap;
+  }
+  .flag-jump:hover, .flag-jump:focus-visible { background: var(--accent); color: var(--bg-raised); }
   .run-chip {
     font-size: 11px; font-family: ui-monospace, monospace; color: var(--text-dim);
     border: 1px solid var(--border); border-radius: 10px; padding: 1px 7px;
@@ -2818,6 +2825,7 @@
           </div>
           <div class="review-progress-row">
             <span class="review-progress" id="review-progress" aria-live="polite"></span>
+            <button class="flag-jump" id="flag-jump" type="button" hidden></button>
             <span class="confidence-chip" id="confidence-chip" style="display:none"></span>
             <span class="reasoning-note" id="reasoning-note" style="display:none" tabindex="0"
                   role="button" aria-label="Why the extractor rated it this way">
@@ -3329,6 +3337,7 @@ async function init() {
   $("#btn-next").addEventListener("click", () => navigateArticle(1));
   $("#btn-prev-unreviewed").addEventListener("click", () => selectAdjacentReviewPath(-1));
   $("#btn-next-unreviewed").addEventListener("click", () => selectAdjacentReviewPath(1));
+  $("#flag-jump").addEventListener("click", selectNextFlaggedPath);
   document.querySelectorAll(".view-mode-btn[data-view-mode]").forEach(btn => {
     btn.addEventListener("click", () => setViewMode(btn.dataset.viewMode));
   });
@@ -6925,6 +6934,14 @@ function updateReviewWorkspace() {
     progress.innerHTML = `<strong>${counts.reviewed}/${counts.total}</strong> fields audited`;
   }
 
+  const flagJump = $("#flag-jump");
+  if (flagJump) {
+    const flagged = flaggedReviewPaths().length;
+    flagJump.hidden = flagged === 0;
+    flagJump.textContent = `${flagged} flagged`;
+    flagJump.title = "Jump to the next unreviewed field the grader flagged";
+  }
+
   const prevUnreviewedBtn = $("#btn-prev-unreviewed");
   const nextUnreviewedBtn = $("#btn-next-unreviewed");
   if (prevUnreviewedBtn) prevUnreviewedBtn.disabled = counts.remaining === 0;
@@ -7446,6 +7463,24 @@ function selectNextReviewPath(kind) {
 
   const currentIndex = state.selectedPath ? paths.indexOf(state.selectedPath) : -1;
   const nextPath = paths[(currentIndex + 1) % paths.length];
+  const row = document.querySelector(`tr.clickable[data-path="${CSS.escape(nextPath)}"]`)
+    || document.querySelector(`.cell-value[data-path="${CSS.escape(nextPath)}"]`)?.closest("tr.clickable");
+  if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+  selectTableRow(nextPath);
+}
+
+// Unreviewed fields graded low, medium or can't verify, in document order.
+function flaggedReviewPaths() {
+  if (!state.extraction || !state.grade) return [];
+  return orderedReviewPaths().filter(path => !controllingAnnotation(path) && flaggedGradeFor(path));
+}
+
+function selectNextFlaggedPath() {
+  const paths = flaggedReviewPaths();
+  if (paths.length === 0) return;
+  const currentIndex = state.selectedPath ? paths.indexOf(state.selectedPath) : -1;
+  const nextPath = paths[(currentIndex + 1) % paths.length];
+  revealPath(nextPath);
   const row = document.querySelector(`tr.clickable[data-path="${CSS.escape(nextPath)}"]`)
     || document.querySelector(`.cell-value[data-path="${CSS.escape(nextPath)}"]`)?.closest("tr.clickable");
   if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
