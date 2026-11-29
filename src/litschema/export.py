@@ -20,7 +20,14 @@ from typing import TextIO
 from .bib_metadata import read_bib_metadata
 from .config import LitSchemaConfig
 from .explore.loader import ReviewedRecord, _derive_columns, _identifier_slot, iter_reviewed_records
-from .grading import BAND_NAMES, FLAG_BANDS, band_counts, current_grade
+from .grading import (
+    BAND_NAMES,
+    FLAG_BANDS,
+    band_counts,
+    current_grade,
+    field_band,
+    grade_bands,
+)
 from .reviews import review_progress
 from .runs import RunDrift, run_drift
 from .schema_resolution import (
@@ -45,6 +52,7 @@ class ExportSummary:
     stale_articles: list[str] = field(default_factory=list)
     unlinked_articles: list[str] = field(default_factory=list)
     unfit_entries: int = 0
+    value_rows: int = 0
     audit: list[dict] = field(default_factory=list)
 
 
@@ -98,6 +106,8 @@ def export_records(
     *,
     allow_stale: bool = False,
     allow_unlinked: bool = False,
+    values_out: TextIO | None = None,
+    all_runs: bool = False,
 ) -> ExportSummary:
     """Write the records to ``out`` and, when given, one audit record per article.
 
@@ -147,7 +157,178 @@ def export_records(
     if audit_out is not None:
         for audit in summary.audit:
             audit_out.write(json.dumps(audit, ensure_ascii=False, sort_keys=True) + "\n")
+    if values_out is not None:
+        root_id = root_identifier_path(schema.view, schema.root_class)
+        rows = [
+            row
+            for item in items
+            for row in value_rows(item.run, root_id=root_id, all_runs=all_runs)
+        ]
+        _write_value_rows(rows, fmt, values_out)
+        summary.value_rows = len(rows)
     return summary
+
+
+VALUE_COLUMNS = (
+    "article_id",
+    "run_id",
+    "model",
+    "active",
+    "path",
+    "value",
+    "state",
+    "approved_value",
+    "basis",
+    "source_lines",
+    "note",
+    "grade_band",
+    "grade_confidence",
+    "grade_issue",
+    "reviewer",
+    "review_note",
+)
+
+
+def value_rows(active, *, root_id: str | None = None, all_runs: bool = False):
+    """One row per value of an article's runs, with its evidence and state.
+
+    Covers the active run, or every published run with ``all_runs``. A row's
+    ``state`` compares that run's value with the curated file: ``verified``,
+    ``corrected``, ``removed``, ``added``, or ``unreviewed``.
+    """
+    from .review_paths import leaf_paths
+    from .reviews import controlling_entry, read_reviews
+    from .runs import is_error_run, iter_run_ids, run_files
+
+    article = active.article
+    run_ids = sorted(iter_run_ids(article)) if all_runs else [active.run_id]
+    for run_id in run_ids:
+        run = run_files(article, run_id)
+        if is_error_run(run):
+            continue
+        extraction = json.loads(run.extraction.read_text())
+        fields = read_reviews(run)
+        reasoning = _by_path(_read_json(run.reasoning).get("fields"))
+        grade = current_grade(run).grade
+        bands = grade_bands(grade) if grade else None
+        grades = _by_path(grade.get("fields") if grade else None)
+        model = ((run.read_run_json().get("agent")) or {}).get("model")
+
+        def row(
+            path: str,
+            value,
+            state: str,
+            entry: dict | None,
+            approved=None,
+            *,
+            run_id=run_id,
+            model=model,
+            reasoning=reasoning,
+            grades=grades,
+            bands=bands,
+        ):
+            evidence = _nearest(reasoning, path) or {}
+            graded = _nearest(grades, path)
+            return {
+                "article_id": article.article_id,
+                "run_id": run_id,
+                "model": model,
+                "active": run_id == active.run_id,
+                "path": path,
+                "value": value,
+                "state": state,
+                "approved_value": approved,
+                "basis": evidence.get("basis"),
+                "source_lines": evidence.get("source_lines"),
+                "note": evidence.get("note"),
+                "grade_band": field_band(graded, bands) if graded else None,
+                "grade_confidence": graded.get("confidence") if graded else None,
+                "grade_issue": graded.get("issue") if graded else None,
+                "reviewer": (entry or {}).get("reviewer"),
+                "review_note": (entry or {}).get("note"),
+            }
+
+        for path in leaf_paths(extraction):
+            if path == root_id:
+                continue
+            key, entry = controlling_entry(path, fields)
+            value = _resolve(extraction, path)
+            override = (entry or {}).get("override")
+            if entry is None:
+                yield row(path, value, "unreviewed", None)
+            elif not override:
+                yield row(path, value, "verified", entry)
+            elif key != path:
+                yield row(path, value, "removed", entry)
+            elif override["op"] == "remove":
+                state = "removed" if path.endswith("]") else "corrected"
+                yield row(path, value, state, entry)
+            else:
+                yield row(path, value, "corrected", entry, override["value"])
+        for path, entry in fields.items():
+            override = entry.get("override")
+            if override and override["op"] == "add":
+                yield row(path, None, "added", entry, override["value"])
+
+
+def _read_json(path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _by_path(entries) -> dict[str, dict]:
+    from .review_paths import InvalidReviewPathError, canonical_review_path
+
+    found: dict[str, dict] = {}
+    for entry in entries or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        try:
+            found[canonical_review_path(entry["path"])] = entry
+        except InvalidReviewPathError:
+            continue
+    return found
+
+
+def _nearest(entries: dict[str, dict], path: str) -> dict | None:
+    """The entry at ``path``, else the nearest ancestor's, as the review app does."""
+    from .review_paths import nearest_stored_ancestor
+
+    if path in entries:
+        return entries[path]
+    ancestor = nearest_stored_ancestor(path, entries)
+    return entries[ancestor] if ancestor else None
+
+
+def _resolve(data, path: str):
+    from .review_paths import resolve
+
+    return resolve(data, path)
+
+
+def _write_value_rows(rows: list[dict], fmt: str, out: TextIO) -> None:
+    if fmt == "jsonl":
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return
+    writer = csv.writer(out)
+    writer.writerow(VALUE_COLUMNS)
+    for row in rows:
+        cells = []
+        for name in VALUE_COLUMNS:
+            value = row[name]
+            if value is None:
+                cells.append("")
+            elif isinstance(value, bool):
+                cells.append("true" if value else "false")
+            elif isinstance(value, dict | list):
+                cells.append(json.dumps(value, ensure_ascii=False, sort_keys=True))
+            else:
+                cells.append(value)
+        writer.writerow(cells)
 
 
 def _write_csv(schema: ResolvedExtractionSchema, records: list[dict], out: TextIO) -> None:

@@ -705,6 +705,17 @@ def export(
         help="Export approved list elements that have no link to the active run, "
         "beside the run's own elements, instead of refusing",
     ),
+    values_output: Path | None = typer.Option(
+        None,
+        "--values-output",
+        help="Also write one row per value: its run, cited lines, basis, grade, "
+        "and review state, in the chosen format",
+    ),
+    all_runs: bool = typer.Option(
+        False,
+        "--all-runs",
+        help="With --values-output, cover every published run, not only the active one",
+    ),
 ):
     from contextlib import ExitStack
 
@@ -717,6 +728,9 @@ def export(
             f"{CROSS} unknown format: {fmt!r} (expected {' | '.join(FORMATS)})",
             fg=typer.colors.RED,
         )
+        raise typer.Exit(code=2)
+    if all_runs and values_output is None:
+        typer.secho(f"{CROSS} --all-runs needs --values-output", fg=typer.colors.RED)
         raise typer.Exit(code=2)
     cfg = _require_project(ctx).config
     try:
@@ -731,13 +745,25 @@ def export(
                 if audit_output is not None
                 else None
             )
+            values = (
+                stack.enter_context(values_output.open("w", newline=""))
+                if values_output is not None
+                else None
+            )
             summary = export_records(
-                cfg, fmt, out, audit, allow_stale=allow_stale, allow_unlinked=allow_unlinked
+                cfg,
+                fmt,
+                out,
+                audit,
+                allow_stale=allow_stale,
+                allow_unlinked=allow_unlinked,
+                values_out=values,
+                all_runs=all_runs,
             )
     except (StaleRunsError, UnlinkedElementsError) as exc:
         # Nothing was written; remove the empty files the ExitStack opened so
         # a refused export leaves no half-truth behind.
-        for path in (output, audit_output):
+        for path in (output, audit_output, values_output):
             if path is not None and path.is_file() and path.stat().st_size == 0:
                 path.unlink()
         typer.secho(f"{CROSS} {exc}", fg=typer.colors.RED, err=True)
@@ -783,6 +809,8 @@ def export(
             fg=typer.colors.YELLOW,
             err=True,
         )
+    if values_output is not None:
+        typer.echo(f"  values → {values_output} ({summary.value_rows} rows)", err=True)
     if audit_output is not None:
         typer.echo(f"  audit → {audit_output}", err=True)
     elif summary.partial or summary.unreviewed:

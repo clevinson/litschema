@@ -59,6 +59,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ### Added
 
+- `litschema export --values-output PATH` writes one row per value: article,
+  run, model, path, value, review state, approved value, basis, cited lines,
+  the extractor's note, grade band and confidence, and reviewer. `--all-runs`
+  covers every published run of each paper, each scored against the approved
+  values.
 - A graded paper shows a counter of unreviewed values the grader flagged,
   beside the review progress. Each click jumps to the next flagged value in
   document order, opening its section if collapsed.

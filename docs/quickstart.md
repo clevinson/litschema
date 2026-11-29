@@ -88,3 +88,8 @@ by default, or CSV for pandas or R. It includes values you haven't reviewed.
 `audit.jsonl` has one record per paper: run, model, DOI, review status
 (`complete`, `partial`, or `unreviewed`), grade flags, and your review entries.
 Join it to the data on `article_id`.
+
+Add `--values-output values.csv` for one row per value: its cited lines,
+basis, grade, and whether you verified or corrected it. With `--all-runs` the
+table covers every run of a paper, so you can compare two models against the
+values you approved.
