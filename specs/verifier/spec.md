@@ -175,8 +175,8 @@ run records the hash of the `article.md` it cited (`inputs.prepared_text`).
 WHEN the article's current `article.md` hashes differently, THEN the API sets
 `source_drift` to the reason on the article's listing entry and on the
 `/api/markdown/{id}` and `/api/rendered/{id}` payloads, and the client marks
-the article in the overview and shows a notice above the document before the
-reviewer reads a line number. Counts are unaffected and nothing is blocked:
+the article in the overview and shows a warning mark beside the Extraction
+Review heading, with the reason in its tooltip. Counts are unaffected and nothing is blocked:
 the values are what they were, only the lines they cite may have moved. An
 article with no `article.md`, no active run, or a run without a text hash
 reports `null`.

@@ -596,6 +596,43 @@
     min-width: 0;
   }
 
+  .review-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  /* A mark, not a banner: the run is readable and its review still counts. */
+  #source-drift-warning {
+    position: relative;
+    color: var(--amber, #d29922);
+    font-size: 14px;
+    line-height: 1;
+  }
+
+  #source-drift-warning .mark-tip {
+    display: none;
+    position: absolute;
+    top: calc(100% + 6px);
+    left: -8px;
+    z-index: 30;
+    width: 260px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-overlay);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.45;
+  }
+
+  #source-drift-warning:hover .mark-tip,
+  #source-drift-warning:focus .mark-tip { display: block; }
+
   .review-actions {
     display: inline-flex;
     align-items: center;
@@ -624,8 +661,7 @@
     min-width: 0;
   }
 
-  #schema-error-warning,
-  #source-drift-warning {
+  #schema-error-warning {
     margin: 8px 12px;
     padding: 8px 12px;
     border-radius: 6px;
@@ -2772,11 +2808,13 @@
   <div class="panel panel-right">
     <div id="review-error-warning" style="display:none"></div>
     <div id="schema-error-warning" style="display:none"></div>
-    <div id="source-drift-warning" style="display:none"></div>
     <div class="panel-header" id="extraction-panel-header">
       <div class="panel-header-row review-panel-top">
         <div class="review-title-group">
-          <h3 id="extraction-panel-title">Extraction Review</h3>
+          <div class="review-title-row">
+            <h3 id="extraction-panel-title">Extraction Review</h3>
+            <span id="source-drift-warning" tabindex="0" hidden>&#9888;<span class="mark-tip" role="tooltip"></span></span>
+          </div>
           <div class="review-progress-row">
             <span class="review-progress" id="review-progress" aria-live="polite"></span>
             <span class="confidence-chip" id="confidence-chip" style="display:none"></span>
@@ -7150,20 +7188,16 @@ function renderSchemaErrorBanner() {
 
 function renderSourceDriftBanner() {
   // Citations index into the text the run was extracted from. If article.md
-  // has changed since, every L<n> on this page may name a different line, and
-  // nothing in the layout would show it: the old numbers still resolve.
+  // has changed since, an L<n> here may name a different line.
   const el = $("#source-drift-warning");
   if (!el) return;
-  if (!state.sourceDrift) {
-    el.style.display = "none";
-    return;
-  }
-  el.textContent =
-    "\u26a0 The text shown here changed after this extraction was made, so the " +
-    "line citations may point at other lines than the ones the extractor read. " +
-    "Check each cited passage against the paper, or re-extract to cite the " +
-    "current text. " + state.sourceDrift;
-  el.style.display = "block";
+  el.hidden = !state.sourceDrift;
+  if (!state.sourceDrift) return;
+  const text =
+    "The article text changed after this extraction, so line citations may " +
+    "be off. Check cited passages against the paper, or re-extract.";
+  el.setAttribute("aria-label", text);
+  el.querySelector(".mark-tip").textContent = text;
 }
 
 function renderReviewErrorBanner() {

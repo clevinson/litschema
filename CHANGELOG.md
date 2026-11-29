@@ -61,8 +61,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   a renamed slot made export exit 0 with the value and its reviewer correction
   missing from the CSV.
 - The review app marks articles whose `article.md` changed after their run
-  was extracted, in the overview and above the document, since their line
-  citations may point at other lines now. `/api/articles`, `/api/markdown` and
+  was extracted, in the overview and beside the Extraction Review heading,
+  since their line citations may point at other lines now. `/api/articles`, `/api/markdown` and
   `/api/rendered` carry `source_drift`. `litschema status` reports the count.
 - `litschema assemble` recognises the same PDF under another filename and
   reports the article that already holds it, instead of creating a second
