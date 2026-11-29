@@ -8,7 +8,7 @@ The review app runs on `127.0.0.1` only and loads nothing from the network.
 
 ## Overview
 
-The overview lists every paper with its review progress, its flag count (check,
+The overview lists every paper with its review progress, its flag count (medium,
 low, and can't-verify values from the latest grade), and its status. You can
 filter by text or with an expression, and sort by any column. The filter and
 sort stay in the URL.

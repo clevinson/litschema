@@ -319,7 +319,7 @@ value cell. The app shows no keyboard hints.
 Every headed section of the Audit table (an object, or one item of an array
 of objects) has a toggle beside its label. A collapsed section hides its rows
 and shows one line: its field count, then verified, edited, and unreviewed
-counts, and flags (unreviewed fields graded low, check, or can't verify).
+counts, and flags (unreviewed fields graded low, medium, or can't verify).
 Clicking the line opens the section. The section control stays in the heading
 either way.
 
@@ -396,7 +396,7 @@ from the server (`band` on each field of `/api/grades`), so the review app and
   <model> · checked by <grader model>".
 - Review order: document order, graded or not. Previous/Next follow the
   table.
-- Overview: a sortable Flags column counts check, low, and can't-verify fields
+- Overview: a sortable Flags column counts medium, low, and can't-verify fields
   in the current grade, with a dash for ungraded documents and `?` when the
   grade file is unreadable. A "Flagged" chip, shown when any document has
   flags, keeps only those documents and lives in the hash like the other chips.
