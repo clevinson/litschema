@@ -20,10 +20,10 @@ sort stay in the URL.
 The left pane shows the paper's prepared text with its tables and figures. The
 lines cited by the selected value are highlighted, and the PDF sits in a tab
 beside the text. If the text was re-converted after this run was extracted, a
-notice above it says so: the cited line numbers may be off. The right pane
-lists the extracted values in document order. Each section collapses to a
-one-line summary of its review status, and a section whose fields are all
-reviewed starts collapsed.
+warning mark beside the Extraction Review heading says so: the cited line
+numbers may be off. The right pane lists the extracted values in document
+order. Each section collapses to a one-line summary of its review status, and
+a section whose fields are all reviewed starts collapsed.
 
 ![Reviewing a paper](assets/audit.png)
 
