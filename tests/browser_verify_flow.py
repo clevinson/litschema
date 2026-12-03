@@ -906,6 +906,8 @@ def run_flow(harness: Harness) -> None:
             failed_review_flow(guarded, harness, harness.values_article)
             overlapping_reload_flow(guarded, harness, harness.values_article)
             two_tabs_flow(browser, harness, harness.values_article)
+            seen_item_flow(guarded, harness, harness.values_article)
+            second_enter_flow(browser, harness, harness.values_article)
 
         print("\n[console]")
         real = [e for e in page_errors if "favicon" not in e.lower()]
@@ -1902,6 +1904,165 @@ def two_tabs_flow(browser, harness: Harness, article: str) -> None:
     page.wait_for_timeout(500)
     panel.locator(".inline-edit-input").press("Enter")
     refused(page, "an edit opened before a reload", before)
+    page.close()
+
+
+def seen_item_flow(page, harness: Harness, article: str) -> None:
+    print("\n[a delete acts on the item the row shows]")
+    schema = harness.project / "schema" / "extraction.yaml"
+    original = schema.read_text()
+    panel = page.locator("#panel-right")
+    first = panel.locator('.row-clear-edit-action[data-path="crops[3]"]')
+    row = panel.locator('tr[data-path="crops[3]"] .value-cell')
+
+    def added() -> list:
+        return [e["value"] for e in harness.curated(article).get("added", [])]
+
+    def start() -> None:
+        schema.write_text(original)
+        add_three(harness, article)
+        for name in ("outcome", "value", "unit", "depth_min_cm"):
+            send(harness, article, "PUT", {"path": f"measurements[0].{name}"})
+        schema.write_text(original + "\n# changed\n")
+        open_review(page, harness.base, article)
+
+    try:
+        start()
+        send(harness, article, "DELETE", suffix="/crops[3]")
+        page.once("dialog", lambda d: d.accept())
+        page.evaluate("""async () => {
+          document.querySelector('#reviewer-id').value = '0000-0002-1825-0097';
+          await runBackfill();
+        }""")
+        page.wait_for_timeout(400)
+        check("attributing reviews redraws the rows it reloaded", row.inner_text() == "s2", row.inner_text())
+        seen, before = row.inner_text(), added()
+        first.click(force=True)
+        page.wait_for_timeout(900)
+        check("so a delete takes the item on screen", added() == [v for v in before if v != seen],
+              f"saw {seen}, left {added()}")
+
+        for label, values, changed in (
+            ("text", ("s1", "s2"), None),
+            ("a record", ({"outcome": "a"}, {"outcome": "b"}), "measurements"),
+        ):
+            write_review(harness, article, None)
+            base = "crops[3]" if changed is None else "measurements[1]"
+            name = base.split("[")[0]
+            index = int(base.split("[")[1][:-1])
+            schema.write_text(original)
+            for i, value in enumerate(values):
+                send(harness, article, "PUT", {"path": f"{name}[{index + i}]", "override": {"op": "add", "value": value}})
+            schema.write_text(original + "\n# changed\n")
+            open_review(page, harness.base, article)
+            send(harness, article, "DELETE", suffix=f"/{base}")
+            before = review_bytes(harness, article)
+            page.evaluate("""async () => {
+              applyAnnotationPayload(await fetchAnnotations(state.currentId));
+            }""")
+            if changed is None:
+                first.click(force=True)
+            else:
+                page.evaluate(f"clearAnnotation('{base}')")
+            page.wait_for_timeout(900)
+            check(f"{label}: a row drawn before a reload is refused",
+                  review_bytes(harness, article) == before
+                  and "reload and try again" in page.locator("#save-status").inner_text(),
+                  page.locator("#save-status").inner_text())
+
+        print("\n[nothing else can be decided during a bulk clear]")
+        start()
+        page.evaluate("window.__writeDelay = 350")
+        section = panel.locator('.tv-section[data-section-path="measurements[0]"]')
+        if section.locator(':scope > .tv-body').is_hidden():
+            section.locator(':scope > .tv-heading .tv-section-toggle').click()
+        page.evaluate("() => { clearVerifiedScope('measurements[0]'); }")
+        page.wait_for_timeout(100)
+        send(harness, article, "DELETE", suffix="/crops[3]")
+        page.wait_for_timeout(700)
+        check("the page is blocked", first.is_disabled()
+              and panel.locator('.field-status[data-path="site_name"]').is_disabled())
+        box = first.bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        for call in ("clearAnnotation('crops[3]')", "saveAnnotation('site_name')",
+                     "openInlineEdit('site_name')", "bulkVerifyScope('crops', 'list')"):
+            page.evaluate(f"() => {{ {call}; }}")
+        page.wait_for_timeout(2600)
+        sent = page.evaluate("window.__sent")
+        check("only the bulk clear was sent", len(sent) == 4
+              and all("/measurements[0]." in entry for entry in sent), str(sent))
+        check("and the other items are untouched", added() == ["s2", "s3"]
+              and "site_name" not in harness.curated(article).get("values", {}), str(added()))
+        check("the page unblocks on what it now shows", first.is_enabled() and row.inner_text() == "s2"
+              and panel.locator('.field-status[data-path="site_name"]').is_enabled(), row.inner_text())
+    finally:
+        schema.write_text(original)
+
+
+def second_enter_flow(browser, harness: Harness, article: str) -> None:
+    print("\n[a second Enter or click can't re-create a deleted item]")
+
+    def stale(only_one: bool):
+        """s1 is being edited here and has been deleted elsewhere."""
+        three = add_three(harness, article)
+        if only_one:
+            write_review(harness, article, None)
+            send(harness, article, "PUT", {"path": "crops[3]", "override": {"op": "add", "value": "s1"}})
+            send(harness, article, "PUT", {"path": "site_name"})
+        else:
+            assert three
+        page = guarded_page(browser)
+        open_review(page, harness.base, article)
+        page.locator('#panel-right .row-edit-action[data-path="crops[3]"]').click(force=True)
+        page.keyboard.type("s1 edited")
+        send(harness, article, "DELETE", suffix="/crops[3]")
+        return page, review_bytes(harness, article)
+
+    def unwritten(page, label: str, before: bytes | None) -> None:
+        page.wait_for_timeout(1000)
+        sent = page.evaluate("window.__sent")
+        check(f"{label}: nothing is written", review_bytes(harness, article) == before and len(sent) == 1, str(len(sent)))
+        box = add_editor(page)
+        check(f"{label}: the text is on screen, without the focus", box.count() == 1
+              and box.input_value() == "s1 edited" and box.is_visible()
+              and page.evaluate("() => !document.activeElement.matches('input, textarea, select, button')"))
+
+    for only_one in (False, True):
+        where = "the last item" if only_one else "one of three"
+        for delay, gap in ((0, 0), (0, 60), (0, 150), (0, 300), (200, 150), (200, 300)):
+            page, before = stale(only_one)
+            page.evaluate(f"window.__writeDelay = {delay}")
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(gap)
+            page.keyboard.press("Enter")
+            unwritten(page, f"{where}, Enter after {gap} ms, server delay {delay} ms", before)
+            page.close()
+        for delay, gap in ((0, 0), (0, 60), (0, 150), (0, 300), (200, 300)):
+            page, before = stale(only_one)
+            page.evaluate(f"window.__writeDelay = {delay}")
+            box = page.locator('#panel-right .inline-edit-save[data-path="crops[3]"]').bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            page.mouse.click(x, y)
+            page.wait_for_timeout(gap)
+            page.mouse.click(x, y)
+            unwritten(page, f"{where}, save clicked again after {gap} ms, server delay {delay} ms", before)
+            page.close()
+
+    page, before = stale(False)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(1500)
+    save = page.locator("#panel-right .add-row .inline-edit-save")
+    check("the box can't be saved until someone goes into it", save.is_disabled())
+    page.evaluate("() => { document.querySelector('.add-row .inline-edit-save')?.click(); }")
+    page.evaluate("saveInlineEdit('crops[5]')")
+    page.wait_for_timeout(400)
+    check("even by its own handlers", review_bytes(harness, article) == before)
+    add_editor(page).click()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(800)
+    check("a click into it and Enter adds the text",
+          [e["value"] for e in harness.curated(article)["added"]] == ["s2", "s3", "s1 edited"],
+          json.dumps(harness.curated(article)["added"]))
     page.close()
 
 

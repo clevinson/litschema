@@ -2978,6 +2978,10 @@ const state = {
   loading: false,
   // Lists whose added items may be about to change position.
   busyLists: new Set(),
+  // A running bulk action; it blocks every other decision.
+  bulk: null,
+  // Added items as last drawn: path -> value.
+  drawnAdded: new Map(),
   leftPane: "rendered",
   rendered: null,
   renderError: null,
@@ -2991,6 +2995,10 @@ const state = {
   adding: null,
   // Text typed in the open editor, kept across renders.
   draft: null,
+  // True while the Add box holds refused text and nobody has gone into it.
+  addingHeld: false,
+  // Clicks in the review pane are ignored until this time.
+  settleUntil: 0,
   // Section path -> collapsed, set when the reviewer toggles it. Unset
   // sections follow sectionCollapsed().
   sectionCollapse: {},
@@ -3980,6 +3988,8 @@ async function loadArticle(id) {
   state.reviewError = null;
   state.reviewLoadError = null;
   state.busyLists = new Set();
+  state.bulk = null;
+  state.drawnAdded = new Map();
   renderReviewErrorBanner();
   renderViewOnlyNotice();
   closeEditor();
@@ -4454,6 +4464,9 @@ function renderReviewTable() {
 
   html += '</div>';
   panel.innerHTML = html;
+  state.drawnAdded = new Map(Object.entries(state.annotations)
+    .filter(([, ann]) => isAdded(ann))
+    .map(([path, ann]) => [path, ann.override.value]));
   wireTableEvents(panel);
   syncBusyLists();
   if (refocus !== null) {
@@ -4595,6 +4608,7 @@ function closeEditor() {
   state.editingPath = null;
   state.editingExpected = undefined;
   state.adding = null;
+  state.addingHeld = false;
   state.draft = null;
 }
 
@@ -4616,7 +4630,7 @@ function focusEditor() {
 }
 
 function openAdd(adding) {
-  if (state.viewOnly) return;
+  if (state.viewOnly || state.bulk) return;
   closeEditor();
   state.adding = adding;
   renderExtractionPanel();
@@ -6068,7 +6082,12 @@ function confidenceBand(value) {
 }
 
 function openInlineEdit(path) {
-  if (!path || state.viewOnly || listBusy(path)) return;
+  if (!path || state.viewOnly || state.bulk || listBusy(path)) return;
+  // The row is out of date; show what is there now instead of opening it.
+  if (!sameValue(expectedValue(path), currentValue(path))) {
+    renderExtractionPanel();
+    return;
+  }
   closeEditor();
   state.selectedPath = path;
   state.editingPath = path;
@@ -6089,7 +6108,7 @@ function cancelInlineEdit() {
 }
 
 async function saveInlineEdit(path) {
-  if (!path) return;
+  if (!path || state.addingHeld || state.bulk) return;
   const visit = state.visit;
   const adding = state.adding;
   const control = editorControl();
@@ -6100,7 +6119,7 @@ async function saveInlineEdit(path) {
     return;
   }
   // An added value stays an add when it is edited.
-  const op = adding || isAdded(state.annotations[path]) ? "add" : "replace";
+  const op = adding || state.drawnAdded.has(path) ? "add" : "replace";
   const expected = adding ? (path.endsWith("]") ? null : undefined) : state.editingExpected;
   closeEditor();
   const ok = await saveAnnotation(path, { override: { op, value } }, { expected });
@@ -6110,41 +6129,63 @@ async function saveInlineEdit(path) {
   else reopenEditor(path, null, draft, expected);
 }
 
-// What the page thinks an added list item holds; undefined for other paths.
+// What the row on screen says an added list item holds; undefined elsewhere.
 function expectedValue(path) {
+  return path.endsWith("]") ? state.drawnAdded.get(path) : undefined;
+}
+
+// What the newest review says it holds.
+function currentValue(path) {
   const ann = state.annotations[path];
   return path.endsWith("]") && isAdded(ann) ? ann.override.value : undefined;
 }
 
+function sameValue(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 // Reopens a refused edit with its text, unless another editor is open. An added
-// item that moved is followed; the text of one that is gone becomes a new item.
+// item that moved is followed; the text of one that is gone waits in the Add box.
 function reopenEditor(editingPath, adding, draft, expected) {
   if (editorOpen()) return;
-  if (expected !== undefined && !state.viewOnly && expectedValue(editingPath) !== expected) {
+  let held = false;
+  if (expected !== undefined && !state.viewOnly && !sameValue(currentValue(editingPath), expected)) {
     const list = editingPath.replace(/\[\d+\]$/, "");
     editingPath = Object.keys(state.annotations).find(path =>
-      path.replace(/\[\d+\]$/, "") === list && expectedValue(path) === expected) || null;
+      path.replace(/\[\d+\]$/, "") === list && sameValue(currentValue(path), expected)) || null;
     if (!editingPath) {
       adding = { kind: "item", list };
       expected = undefined;
+      held = true;
     }
   }
-  Object.assign(state, { editingPath, adding, draft, editingExpected: expected });
+  Object.assign(state, { editingPath, adding, draft, editingExpected: expected, addingHeld: held });
+  if (held) state.settleUntil = performance.now() + LIST_SETTLE_MS;
   renderExtractionPanel();
-  focusEditor();
+  if (!held) focusEditor();
+  else document.activeElement?.blur();
+}
+
+// Drops the second half of a double-click that would land on a redrawn row.
+for (const type of ["pointerdown", "mousedown", "click"]) {
+  document.addEventListener(type, (e) => {
+    if (performance.now() >= state.settleUntil || !e.target.closest?.("#panel-right")) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 }
 
 async function removeInlineEdit(path) {
-  if (!path || listBusy(path)) return;
+  if (!path || state.bulk || listBusy(path)) return;
   const visit = state.visit;
   const draft = editorControl()?.value ?? null;
-  const added = isAdded(state.annotations[path]);
+  const added = state.drawnAdded.has(path);
   const expected = state.editingExpected;
   closeEditor();
   const ok = added ? await clearAnnotation(path, { expected }) : await saveAnnotation(path, { override: { op: "remove" } });
   if (ok || visit !== state.visit) return;
   // A refused delete has no text to keep.
-  if (added && !state.viewOnly && expectedValue(path) !== expected) return;
+  if (added && !state.viewOnly && !sameValue(currentValue(path), expected)) return;
   reopenEditor(path, null, draft, expected);
 }
 
@@ -6392,6 +6433,11 @@ function wireTableEvents(panel) {
 
   panel.querySelectorAll(".inline-edit-input[data-path], .inline-edit-select[data-path]").forEach(input => {
     input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("focus", () => {
+      if (!state.addingHeld) return;
+      state.addingHeld = false;
+      syncBusyLists();
+    });
     if (input.tagName === "TEXTAREA") {
       fitTextarea(input);
       input.addEventListener("input", () => fitTextarea(input));
@@ -7389,7 +7435,7 @@ function annotationsUrl(articleId, suffix = "") {
 }
 
 async function saveAnnotation(path, extra = {}, options = {}) {
-  if (state.viewOnly || listBusy(path)) return false;
+  if (state.viewOnly || listBusy(path) || (state.bulk && !options.bulk)) return false;
   const id = state.currentId;  // captured now; the user may navigate mid-flight
   const visit = state.visit;
   const previous = Object.prototype.hasOwnProperty.call(options, "previous")
@@ -7398,7 +7444,7 @@ async function saveAnnotation(path, extra = {}, options = {}) {
   const render = options.render !== false;
   const entry = annotationEntry(path, extra);
   const expected = "expected" in options ? options.expected : expectedValue(path);
-  const shifts = path.endsWith("]") && (extra.override?.op === "add" || isAdded(state.annotations[path]));
+  const shifts = path.endsWith("]") && (extra.override?.op === "add" || state.drawnAdded.has(path));
   const release = shifts ? holdList(path) : null;
   setSaveStatus("Saving...", "saving");
   if (render) {
@@ -7448,16 +7494,16 @@ async function saveAnnotation(path, extra = {}, options = {}) {
 }
 
 async function clearAnnotation(path, options = {}) {
-  if (state.viewOnly || listBusy(path)) return false;
+  if (state.viewOnly || listBusy(path) || (state.bulk && !options.bulk)) return false;
   const id = state.currentId;  // captured now; the user may navigate mid-flight
   const visit = state.visit;
   // Guard on the controlling entry, not the exact one: a path covered by an
   // ancestor has no entry of its own, and bailing here would make its control
   // look clickable and do nothing. DELETE is a subtree unreview, which is
   // exactly the right request for inherited state.
-  if (!controllingAnnotation(path)) return;
+  if (!controllingAnnotation(path) && !state.drawnAdded.has(path)) return;
   const render = options.render !== false;
-  const release = path.endsWith("]") && isAdded(state.annotations[path]) ? holdList(path) : null;
+  const release = path.endsWith("]") && state.drawnAdded.has(path) ? holdList(path) : null;
   setSaveStatus("Clearing...", "saving");
 
   try {
@@ -7645,7 +7691,8 @@ function loadAnnotations(id) {
       return;
     }
     applyAnnotationPayload(payload);
-    if (payload.load_error) renderExtractionPanel();
+    // A bulk action redraws once, when it ends.
+    if (!state.bulk || payload.load_error) renderExtractionPanel();
   })();
   newestReload = reload;
   return reload;
@@ -7672,8 +7719,11 @@ function holdList(path) {
 }
 
 function syncBusyLists() {
-  document.querySelectorAll("#panel-right button[data-path], #panel-right [data-add-item]").forEach(btn => {
-    const busy = listBusy(btn.dataset.path ?? btn.dataset.addItem);
+  const selector = ["button[data-path]:not(.inline-edit-cancel)", "[data-add-item]", "[data-add-field]", "[data-add-choice]"];
+  document.querySelectorAll(selector.map(part => `#panel-right ${part}`).join(", ")).forEach(btn => {
+    const path = btn.dataset.path ?? btn.dataset.addItem;
+    const held = state.addingHeld && btn.matches(".add-row .inline-edit-save");
+    const busy = !!state.bulk || held || (path !== undefined && listBusy(path));
     if (busy && !btn.disabled) {
       btn.disabled = true;
       btn.dataset.busy = "1";
@@ -7684,8 +7734,28 @@ function syncBusyLists() {
   });
 }
 
+// Runs a bulk action with every other decision blocked until the page redraws.
+async function runBulk(action) {
+  if (state.viewOnly || state.bulk) return;
+  const visit = state.visit;
+  const bulk = state.bulk = {};
+  syncBusyLists();
+  let message = "";
+  try {
+    message = await action(() => visit !== state.visit || state.viewOnly);
+  } finally {
+    if (state.bulk === bulk) state.bulk = null;
+    if (visit === state.visit) {
+      renderExtractionPanel();
+      updateStats();
+    }
+  }
+  // Only failure gets words: success shows in the controls that changed.
+  if (message && visit === state.visit && !state.viewOnly) setSaveStatus(message, "error");
+}
+
 async function toggleFieldVerification(path) {
-  if (!path || state.viewOnly || listBusy(path)) return;
+  if (!path || state.viewOnly || state.bulk || listBusy(path)) return;
   // Act on the entry that actually governs this path. Reading only the exact
   // one made a parent-covered field look verified and then, on click, add a
   // second verification underneath instead of clearing what the user saw.
@@ -7799,61 +7869,41 @@ function sectionReviewState(basePath = null) {
 }
 
 async function bulkVerifyScope(basePath, source) {
-  if (state.viewOnly) return;
+  if (state.viewOnly || state.bulk) return;
   if (source === "list") {
     state.suppressClearHoverSections.add(basePath);
-    const visit = state.visit;
-    await saveAnnotation(basePath, {}, { render: false });
-    if (visit !== state.visit) return;
-    renderExtractionPanel();
-    updateStats();
+    await runBulk(async () => {
+      await saveAnnotation(basePath, {}, { render: false, bulk: true });
+    });
     return;
   }
   const paths = collectReviewablePaths(basePath);
   if (basePath && paths.length > 0) state.suppressClearHoverSections.add(basePath);
-  await bulkVerifyPaths(paths, source);
+  await bulkVerifyPaths(paths);
 }
 
-async function bulkVerifyPaths(paths, source) {
+async function bulkVerifyPaths(paths) {
   if (paths.length === 0) return;
-
-  const visit = state.visit;
-  const verifiedPaths = [];
-  for (const path of paths) {
-    const ok = await saveAnnotation(path, {}, { render: false });
-    if (ok) verifiedPaths.push(path);
-    if (visit !== state.visit) return;
-    if (state.viewOnly) break;
-  }
-
-  renderExtractionPanel();
-  updateStats();
-  if (state.viewOnly) return;
-  // Only failure gets words. What succeeded is visible in every control that
-  // changed, and a field left alone shows "No citation" in its own row.
-  const failed = paths.length - verifiedPaths.length;
-  if (failed) setSaveStatus(`${failed} of ${paths.length} fields failed to save`, "error");
+  await runBulk(async (stopped) => {
+    let failed = 0;
+    for (const path of paths) {
+      if (!await saveAnnotation(path, {}, { render: false, bulk: true })) failed++;
+      if (stopped()) return "";
+    }
+    return failed ? `${failed} of ${paths.length} fields failed to save` : "";
+  });
 }
 
 async function clearVerifiedScope(basePath = null) {
-  if (state.viewOnly) return;
   const paths = verifiedPathsInScope(basePath);
-  const visit = state.visit;
-  let cleared = 0;
-  for (const path of paths) {
-    const ok = await clearAnnotation(path, { render: false });
-    if (ok) cleared++;
-    if (visit !== state.visit) return;
-    if (state.viewOnly) break;
-  }
-  renderExtractionPanel();
-  updateStats();
-  if (state.viewOnly) return;
-  // Same contract as bulkVerifyPaths: success is visible in the controls that
-  // changed, failure has to be said. A later successful clear resets
-  // save-status, so a partial failure otherwise finishes looking clean.
-  const failed = paths.length - cleared;
-  if (failed) setSaveStatus(`${failed} of ${paths.length} fields failed to clear`, "error");
+  await runBulk(async (stopped) => {
+    let failed = 0;
+    for (const path of paths) {
+      if (!await clearAnnotation(path, { render: false, bulk: true })) failed++;
+      if (stopped()) return "";
+    }
+    return failed ? `${failed} of ${paths.length} fields failed to clear` : "";
+  });
 }
 
 function rowCellPaths(rowPath) {
