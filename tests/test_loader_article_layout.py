@@ -13,7 +13,14 @@ from litschema import cli
 from litschema.config import load_config
 from litschema.explore.loader import build_store
 
-from .helpers import RUN_B, TEST_RUN_ID, publish_test_run, review_test_run
+from .helpers import (
+    RUN_B,
+    TEST_RUN_ID,
+    UNOPENABLE,
+    make_unopenable,
+    publish_test_run,
+    review_test_run,
+)
 
 
 def _reviewed_project(tmp_path: Path) -> tuple[Path, Path]:
@@ -112,3 +119,32 @@ def test_mcp_stops_on_a_broken_review(tmp_path: Path, how: str, cached: bool) ->
     assert isinstance(result.exception, SystemExit)
     assert f"smith-2024: {paper_dir / 'curated.json'}" in result.output
     assert db_path.exists() == cached
+
+
+@pytest.mark.parametrize("how", UNOPENABLE)
+def test_mcp_stops_on_a_curated_file_that_cannot_be_opened(tmp_path: Path, how: str) -> None:
+    project, paper_dir = _reviewed_project(tmp_path)
+    make_unopenable(paper_dir / "curated.json", how)
+
+    result = CliRunner().invoke(
+        cli.app,
+        ["--config", str(project / "litschema.yaml"), "mcp", "--db-path", str(tmp_path / "x.duckdb")],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert f"smith-2024: {paper_dir / 'curated.json'}" in result.output
+
+
+def test_loader_ignores_a_broken_symlink_in_the_article_folder(tmp_path: Path) -> None:
+    project, paper_dir = _reviewed_project(tmp_path)
+    cfg = load_config(project / "litschema.yaml")
+    build_store(cfg, db_path=tmp_path / "layout.duckdb")
+    (paper_dir / "paper.pdf").symlink_to(paper_dir / "nowhere.pdf")
+    # Age everything else so the check reaches the symlink.
+    for path in [project, *project.rglob("*")]:
+        os.utime(path, (1, 1), follow_symlinks=False)
+
+    summary = build_store(cfg, db_path=tmp_path / "layout.duckdb")
+
+    assert summary.extractions_loaded == 1

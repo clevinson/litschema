@@ -500,7 +500,7 @@ def publish_run(
 
     Returns ``(run, activated)``.
     """
-    from .curated import curated_path
+    from .curated import has_curated
 
     staged_extraction = files.staged_extraction
     if not staged_extraction.is_file():
@@ -560,7 +560,7 @@ def publish_run(
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
-    activated = not error_marker and not curated_path(files).exists()
+    activated = not error_marker and not has_curated(files)
     if activated:
         # Roll the run directory back if activation fails. Leaving a complete
         # but inactive run behind reports failure while the store says an

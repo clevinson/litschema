@@ -12,6 +12,8 @@ from typer.testing import CliRunner
 from litschema import cli
 from litschema.config import load_config
 
+from .helpers import UNOPENABLE, make_unopenable
+
 runner = CliRunner()
 
 
@@ -428,6 +430,32 @@ def test_export_names_a_paper_with_a_broken_file(tmp_path: Path, how: str) -> No
     assert f" a: {article / 'curated.json'}" in line
     for name in ("out.csv", "audit.jsonl", "values.csv"):
         assert not (tmp_path / name).exists()
+
+
+@pytest.mark.parametrize("how", UNOPENABLE)
+def test_export_names_a_paper_whose_file_cannot_be_opened(tmp_path: Path, how: str) -> None:
+    project, article = _two_runs(tmp_path)
+    make_unopenable(article / "curated.json", how)
+
+    result = _export(project, tmp_path)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert f" a: {article / 'curated.json'}" in result.output
+    assert not (tmp_path / "out.csv").exists()
+    assert not (tmp_path / "audit.jsonl").exists()
+
+
+@pytest.mark.parametrize("how", UNOPENABLE)
+def test_validate_reports_a_curated_file_that_cannot_be_opened(tmp_path: Path, how: str) -> None:
+    project, article = _two_runs(tmp_path)
+    make_unopenable(article / "curated.json", how)
+
+    result = runner.invoke(cli.app, ["--config", str(project / "litschema.yaml"), "validate"])
+
+    assert result.exit_code == 1, result.output
+    assert f"INVALID: {article / 'curated.json'}" in result.output
+    assert "0/1 curated files sound" in result.output
 
 
 def test_a_failed_export_keeps_the_previous_files(tmp_path: Path) -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,13 +49,36 @@ def curated_path(article: ArticleFiles) -> Path:
     return article.article_dir / "curated.json"
 
 
+def has_curated(article: ArticleFiles) -> bool:
+    """Whether anything is at the curated path, readable or not."""
+    try:
+        os.lstat(curated_path(article))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _read_bytes(article: ArticleFiles) -> bytes | None:
+    """The file's bytes, or None when nothing is at the path."""
+    path = curated_path(article)
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not has_curated(article):
+            return None
+        raise ReviewCorruptError(f"{path} can't be opened: {exc.strerror}") from exc
+
+
 def read_curated(article: ArticleFiles) -> Curated:
     """The article's curated file, or an empty one when absent."""
     path = curated_path(article)
-    if not path.is_file():
+    raw = _read_bytes(article)
+    if raw is None:
         return Curated()
     try:
-        data = json.loads(path.read_bytes())
+        data = json.loads(raw)
     except ValueError as exc:
         raise ReviewCorruptError(f"{path} is unreadable: fix or remove it by hand") from exc
     if not isinstance(data, dict):
@@ -91,8 +115,12 @@ def read_curated(article: ArticleFiles) -> Curated:
 
 
 def write_curated(article: ArticleFiles, curated: Curated) -> None:
-    """Atomically replace curated.json, removing it when no decisions remain."""
+    """Atomically replace curated.json, removing it when no decisions remain.
+
+    Refuses to replace a file that can't be opened.
+    """
     path = curated_path(article)
+    _read_bytes(article)
     if not curated:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()

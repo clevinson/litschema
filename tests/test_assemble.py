@@ -13,6 +13,8 @@ from litschema.config import LitSchemaConfig
 from litschema.ingest import article_assembly
 from litschema.version import installed_version
 
+from .helpers import UNOPENABLE, make_unopenable
+
 
 def _cfg(project: Path) -> LitSchemaConfig:
     return LitSchemaConfig(
@@ -712,21 +714,23 @@ def test_publishing_activates_an_unreviewed_paper(tmp_path: Path) -> None:
     assert json.loads((article_dir / "active-run.json").read_text()) == {"run_id": run.run_id}
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
+@pytest.mark.parametrize("how", [None, "corrupt", *UNOPENABLE])
 def test_record_extraction_says_why_a_run_was_not_activated(
-    tmp_path: Path, monkeypatch, corrupt: bool
+    tmp_path: Path, monkeypatch, how: str | None
 ) -> None:
     cfg, article_dir, run_a = _reviewed(tmp_path)
     monkeypatch.setattr(cli, "_require_project", lambda ctx=None: SimpleNamespace(config=cfg))
-    if corrupt:
+    if how == "corrupt":
         (article_dir / "curated.json").write_text("{not json")
+    elif how:
+        make_unopenable(article_dir / "curated.json", how)
 
     result = CliRunner().invoke(cli.app, ["agent", "record-extraction", "smith-2024"])
 
     assert result.exit_code == 0, result.output
     reason = (
         "this paper's curated file can't be read"
-        if corrupt
+        if how
         else f"this paper's review is based on {run_a.run_id}"
     )
     assert f"published, not activated: {reason}" in result.output
@@ -770,7 +774,7 @@ def test_runs_list_marks_only_the_base_run_reviewed(tmp_path: Path, monkeypatch)
     assert "1 articles with reviews (1 decisions)" in status.output
 
 
-@pytest.mark.parametrize("how", ["corrupt", "missing base", "no runs"])
+@pytest.mark.parametrize("how", ["corrupt", "missing base", "no runs", *UNOPENABLE])
 def test_status_and_runs_list_report_a_broken_review_and_keep_going(
     tmp_path: Path, monkeypatch, how: str
 ) -> None:
@@ -787,6 +791,8 @@ def test_status_and_runs_list_report_a_broken_review_and_keep_going(
     publish_test_run(other, {"article_id": "zeta"})
     if how == "corrupt":
         (article_dir / "curated.json").write_text("{not json")
+    elif how in UNOPENABLE:
+        make_unopenable(article_dir / "curated.json", how)
     elif how == "missing base":
         shutil.rmtree(run_a.run_dir)
     else:

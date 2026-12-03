@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -18,7 +19,7 @@ from litschema.curated import (
     write_curated,
 )
 
-from .helpers import RUN_B, TEST_RUN_ID, make_run
+from .helpers import RUN_B, TEST_RUN_ID, UNOPENABLE, make_run, make_unopenable
 
 
 def _put(article_run, **parts) -> None:
@@ -257,3 +258,32 @@ def test_a_path_must_be_in_canonical_form(tmp_path, change):
     _put(run, **change)
     with pytest.raises(ReviewCorruptError, match="canonical"):
         read_curated(run.article)
+
+
+@pytest.mark.parametrize("how", UNOPENABLE)
+def test_a_file_that_cannot_be_opened_is_corrupt(tmp_path, how):
+    files = make_run(tmp_path, {"article_id": "a", "title": "T"}).article
+    make_unopenable(curated_path(files), how)
+
+    with pytest.raises(ReviewCorruptError, match=re.escape(str(curated_path(files)))):
+        read_curated(files)
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("how", UNOPENABLE)
+def test_writing_over_a_file_that_cannot_be_opened_changes_nothing(tmp_path, how, empty):
+    run = make_run(tmp_path, {"article_id": "a", "title": "T"})
+    path = curated_path(run.article)
+    make_unopenable(path, how)
+
+    def snapshot():
+        info = path.lstat()
+        return info.st_ino, info.st_mode, info.st_size, sorted(path.parent.iterdir())
+
+    before = snapshot()
+    values = {} if empty else {"title": {"value": "T", "source": run.run_id}}
+
+    with pytest.raises(ReviewCorruptError):
+        write_curated(run.article, Curated(run.run_id, values))
+
+    assert snapshot() == before

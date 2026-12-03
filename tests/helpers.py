@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from litschema.articles import article_files
 from litschema.config import LitSchemaConfig
@@ -206,3 +209,21 @@ def make_run(tmp_path: Path, extraction: dict, run_id: str = TEST_RUN_ID):
     files.metadata.write_text(json.dumps({"id": "a"}))
     publish_test_run(files.article_dir, extraction, run_id=run_id)
     return run_files(files, run_id)
+
+
+UNOPENABLE = ["no permission", "directory", "broken symlink"]
+
+
+def make_unopenable(path: Path, how: str) -> None:
+    """Put something at ``path`` that can't be read as a file."""
+    if how == "no permission":
+        if os.geteuid() == 0:
+            pytest.skip("root reads any file")
+        path.touch()
+        path.chmod(0)
+        return
+    path.unlink(missing_ok=True)
+    if how == "directory":
+        path.mkdir()
+    else:
+        path.symlink_to(path.parent / "nowhere.json")

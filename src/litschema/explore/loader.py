@@ -169,9 +169,16 @@ def _needs_rebuild(db_path: Path, source_paths: list[Path]) -> bool:
             continue
         if p.stat().st_mtime > db_mtime:
             return True
+        if not p.is_dir():
+            continue
         # A deletion shows up only in its directory's mtime.
-        if p.is_dir() and any(f.stat().st_mtime > db_mtime for f in p.rglob("*")):
-            return True
+        for f in p.rglob("*"):
+            try:
+                newer = f.stat().st_mtime > db_mtime
+            except OSError:
+                continue
+            if newer:
+                return True
     return False
 
 

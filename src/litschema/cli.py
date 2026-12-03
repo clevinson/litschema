@@ -420,6 +420,7 @@ def validate(ctx: typer.Context):
 
 def _validate_curated(cfg: LitSchemaConfig) -> int:
     """Check every article's curated file. Returns 1 when one is unsound."""
+    from .curated import has_curated
     from .reviews import (
         ReviewCorruptError,
         curated_path,
@@ -433,7 +434,7 @@ def _validate_curated(cfg: LitSchemaConfig) -> int:
     checked = unsound = unfit_total = 0
     for metadata_path in iter_metadata_paths(cfg):
         files = article_files(cfg, metadata_path.parent.name)
-        if not curated_path(files).is_file():
+        if not has_curated(files):
             continue
         checked += 1
         problems = validation_problems(files)
