@@ -121,8 +121,8 @@ State these as facts when a request departs from the order.
   becomes stale, and each paper needs re-extracting to use the new fields.
 - **Batch without a pilot:** a schema problem repeats in every paper and is
   fixed by re-extracting all of them.
-- **Review before grading:** works, but the review app has no flags to put
-  doubtful values first.
+- **Review before grading:** works, but the review app has no flags on doubtful
+  values.
 - **Export before review is finished:** the export includes unreviewed
   values; the audit file marks each paper's review status.
 - **Re-extracting a reviewed paper:** the new run becomes active without the
@@ -325,8 +325,8 @@ Tell the user, briefly:
   accept / edit / sign-off of what it SAYS.
 - Optional: `litschema grade --all` has a second model check each value
   against its cited lines. It runs through Claude Code or Codex under their
-  own login; `--model` picks a cheaper model. The review app then lists
-  flagged fields first in each paper and counts them on the overview.
+  own login; `--model` picks a cheaper model. The review app then marks
+  flagged fields in each paper and counts them on the overview.
 - When review is done, `litschema export` writes the values with their
   corrections, plus an audit file with each paper's review status.
 - Their dataset lives in `data/papers/<id>/`, in git, reproducible.

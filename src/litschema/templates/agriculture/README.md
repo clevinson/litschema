@@ -18,7 +18,7 @@ One `AgricultureExtraction` per article, with:
   `ExperimentalSetup` pattern):
   - `site` (`Region`) — where the experiment ran
   - `soil_source` (`Region`, optional) — where the soil came from when it
-    differs from `site`. Set this for lab/greenhouse studies; leave null
+    differs from `site`. Set this for lab/greenhouse studies; omit it
     for field trials (the site IS the source)
   - `soil` (`Soil`) — texture class, sand/silt/clay percentages, plus
     optional taxonomy (USDA/WRB/FAO + class name)
@@ -70,11 +70,11 @@ To run the demo end-to-end:
 ```bash
 # 1. drop the four PDFs into your project's papers-inbox/ directory
 # 2. assemble metadata + canonical PDFs, then extract with the bundled skill:
-uv run litschema assemble
+litschema assemble
 # In your agent harness, run /extract-article <article-id>.
 # The skill prepares article markdown, then reads domain_context.md + schema.
-uv run litschema validate
-uv run litschema status
+litschema validate
+litschema status
 ```
 
 ## Usage patterns
@@ -99,7 +99,7 @@ imports:
 
 classes:
   OrganicAgricultureExtraction:
-    is_a: AgricultureExtraction   # inherit all 9 base slots
+    is_a: AgricultureExtraction   # inherit all 5 base slots
     tree_root: true                # mark this as your root
     attributes:
       certification_body:

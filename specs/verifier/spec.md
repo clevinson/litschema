@@ -486,8 +486,8 @@ Implementation coverage must replace brittle source-substring assertions with:
   a run that extracted nothing;
 - grader band markers (none for high, inherited by a row's cells), the
   evidence box showing band, percentage, and issue, the extractor's basis and
-  open note, no percentage for can't verify, no grader model in the evidence
-  box, the run chip tooltip naming the grader model, document order with no
+  open note, no percentage for can't verify, the grader block naming the
+  grader model, the run chip tooltip naming the grader model, document order with no
   flagged-first toggle, the Flags column count, sort, and chip, and a
   version-1 grade rendering as a band with the old extractor note behind a
   closed disclosure;

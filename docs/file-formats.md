@@ -21,6 +21,7 @@ One entry per extracted value. `note` is required unless `basis` is `stated`.
 ## `run.json`
 
 Written by litschema when it publishes a run. The agent never writes this file.
+`provider` and `model` are there only when whoever published the run named them.
 
 ```json
 {
