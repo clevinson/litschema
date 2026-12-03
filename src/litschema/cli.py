@@ -640,6 +640,8 @@ def mcp(
     cfg = project.config
     from .explore.loader import build_store
     from .explore.server import build_server
+    from .reviews import ReviewCorruptError
+    from .runs import BrokenActiveRunError
 
     resolved_db = (db_path or (cfg.project_root / ".litschema" / "explore.duckdb")).resolve()
 
@@ -647,7 +649,11 @@ def mcp(
     err = transport == "stdio"
     typer.echo(f"{DIM}→ building explore store at {resolved_db}{RESET}", err=err)
 
-    summary = build_store(cfg, db_path=resolved_db, force_rebuild=rebuild)
+    try:
+        summary = build_store(cfg, db_path=resolved_db, force_rebuild=rebuild)
+    except (ReviewCorruptError, BrokenActiveRunError) as exc:
+        typer.secho(f"{CROSS} {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
 
     msg = (
         f"{CHECK} {summary.extractions_loaded} extractions loaded"
@@ -699,12 +705,6 @@ def export(
         "--allow-stale",
         help="Export runs extracted against an older schema instead of refusing",
     ),
-    allow_unlinked: bool = typer.Option(
-        False,
-        "--allow-unlinked",
-        help="Export approved list elements that have no link to the active run, "
-        "beside the run's own elements, instead of refusing",
-    ),
     values_output: Path | None = typer.Option(
         None,
         "--values-output",
@@ -714,14 +714,15 @@ def export(
     all_runs: bool = typer.Option(
         False,
         "--all-runs",
-        help="With --values-output, cover every published run, not only the active one",
+        help="With --values-output, cover every published run, not only the one reviewed or active",
     ),
 ):
-    from contextlib import ExitStack
+    import io
 
-    from .export import FORMATS, StaleRunsError, UnlinkedElementsError, export_records
+    from .export import FORMATS, StaleRunsError, export_records
     from .grading import GradeCorruptError
     from .reviews import ReviewCorruptError
+    from .runs import BrokenActiveRunError
 
     if fmt not in FORMATS:
         typer.secho(
@@ -733,44 +734,36 @@ def export(
         typer.secho(f"{CROSS} --all-runs needs --values-output", fg=typer.colors.RED)
         raise typer.Exit(code=2)
     cfg = _require_project(ctx).config
+    buffers = [
+        (path, io.StringIO(newline=""))
+        for path in (output, audit_output, values_output)
+    ]
+    (_, out), (_, audit), (_, values) = buffers
     try:
-        with ExitStack() as stack:
-            out = (
-                stack.enter_context(output.open("w", newline=""))
-                if output is not None
-                else sys.stdout
-            )
-            audit = (
-                stack.enter_context(audit_output.open("w"))
-                if audit_output is not None
-                else None
-            )
-            values = (
-                stack.enter_context(values_output.open("w", newline=""))
-                if values_output is not None
-                else None
-            )
-            summary = export_records(
-                cfg,
-                fmt,
-                out,
-                audit,
-                allow_stale=allow_stale,
-                allow_unlinked=allow_unlinked,
-                values_out=values,
-                all_runs=all_runs,
-            )
-    except (StaleRunsError, UnlinkedElementsError) as exc:
-        # Nothing was written; remove the empty files the ExitStack opened so
-        # a refused export leaves no half-truth behind.
-        for path in (output, audit_output, values_output):
-            if path is not None and path.is_file() and path.stat().st_size == 0:
-                path.unlink()
+        summary = export_records(
+            cfg,
+            fmt,
+            out,
+            audit if audit_output is not None else None,
+            allow_stale=allow_stale,
+            values_out=values if values_output is not None else None,
+            all_runs=all_runs,
+        )
+        for path, buffer in buffers:
+            if path is not None:
+                with path.open("w", newline="") as handle:
+                    handle.write(buffer.getvalue())
+    except StaleRunsError as exc:
         typer.secho(f"{CROSS} {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from exc
-    except (FileNotFoundError, ValueError, GradeCorruptError, ReviewCorruptError) as exc:
+    except (ReviewCorruptError, BrokenActiveRunError) as exc:
+        typer.secho(f"{CROSS} {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except (FileNotFoundError, ValueError, GradeCorruptError) as exc:
         typer.secho(f"{CROSS} {exc}", fg=typer.colors.RED)
         raise typer.Exit(code=2) from exc
+    if output is None:
+        sys.stdout.write(out.getvalue())
     typer.echo(
         f"{CHECK} exported {summary.records} record(s)"
         + (f" → {output}" if output is not None else ""),
@@ -785,13 +778,6 @@ def export(
         typer.secho(
             f"{WARN} stale: {len(summary.stale_articles)} article(s) on an older schema "
             f"exported anyway; values with no column in today's CSV are dropped",
-            fg=typer.colors.YELLOW,
-            err=True,
-        )
-    if summary.unlinked_articles:
-        typer.secho(
-            f"{WARN} unlinked: {len(summary.unlinked_articles)} article(s) exported with "
-            f"approved list elements beside the active run's own; check for duplicates",
             fg=typer.colors.YELLOW,
             err=True,
         )
@@ -862,6 +848,20 @@ def _require_article(cfg: LitSchemaConfig, article_id: str):
     return files
 
 
+def _review_error(files) -> str | None:
+    """Why the article's review can't be read, or None."""
+    from .curated import ReviewCorruptError, base_run
+    from .reviews import read_reviews
+
+    try:
+        base = base_run(files)
+        if base is not None:
+            read_reviews(base)
+    except ReviewCorruptError as exc:
+        return str(exc)
+    return None
+
+
 @runs_app.command("list", help="List an article's extraction runs, or every article's.")
 def runs_list(
     ctx: typer.Context,
@@ -882,6 +882,10 @@ def runs_list(
     for current_id in article_ids:
         files = article_files(cfg, current_id)
         run_ids = iter_run_ids(files)
+        review_error = _review_error(files)
+        if review_error is not None:
+            broken += 1
+            typer.secho(f"{CROSS} {current_id}: {review_error}", fg=typer.colors.RED)
         if not run_ids:
             # Check the pointer before concluding there is nothing here: an
             # article whose only run was deleted has a pointer naming it, and
@@ -1213,7 +1217,8 @@ def agent_validate_reasoning(ctx: typer.Context):
 
 @agent_app.command(
     "record-extraction",
-    help="Publish the staged extraction as an immutable run and activate it.",
+    help="Publish the staged extraction as an immutable run, and activate it unless the "
+    "paper has been reviewed.",
 )
 def agent_record_extraction(
     ctx: typer.Context,
@@ -1228,7 +1233,8 @@ def agent_record_extraction(
     cfg = project.config
     from .articles import InvalidArticleIdError
     from .ingest import validate_extraction as _validate_extraction
-    from .runs import RunPublishError, publish_run
+    from .reviews import ReviewCorruptError, read_curated
+    from .runs import RunPublishError, is_error_run, publish_run
     from .schema_resolution import resolve_extraction_schema as _resolve_schema
 
     try:
@@ -1276,7 +1282,16 @@ def agent_record_extraction(
     except RunPublishError as exc:
         typer.secho(f"{CROSS} {exc}", fg=typer.colors.RED)
         raise typer.Exit(code=1) from None
-    state = "activated" if activated else "published inactive (error marker)"
+    if activated:
+        state = "activated"
+    elif is_error_run(run):
+        state = "published inactive (error marker)"
+    else:
+        try:
+            reason = f"this paper's review is based on {read_curated(files).run}"
+        except ReviewCorruptError:
+            reason = "this paper's curated file can't be read"
+        state = f"published, not activated: {reason}"
     typer.echo(f"{CHECK} published run {run.run_id} for {article_id}: {state}")
 
 
@@ -1339,6 +1354,7 @@ def status(ctx: typer.Context):
     project = _require_project(ctx)
     cfg = project.config
 
+    from .curated import base_run
     from .reviews import ReviewCorruptError, read_reviews
     from .runs import BrokenActiveRunError, active_run, iter_run_ids, source_drift
     from .schema_resolution import schema_hash as _schema_hash
@@ -1353,7 +1369,7 @@ def status(ctx: typer.Context):
     broken_pointers = 0
     reviewed_articles = 0
     review_entries = 0
-    corrupt_reviews = 0
+    corrupt_reviews: list[str] = []
     try:
         current_hash = _schema_hash(cfg)
     except OSError:
@@ -1361,6 +1377,16 @@ def status(ctx: typer.Context):
     for metadata_path in iter_metadata_paths(cfg):
         files = article_files(cfg, metadata_path.parent.name)
         live_runs += len(iter_run_ids(files))
+        # Decisions live on the base run, whichever run is active.
+        try:
+            base = base_run(files)
+            fields = read_reviews(base) if base is not None else {}
+        except ReviewCorruptError as exc:
+            corrupt_reviews.append(f"{files.article_id}: {exc}")
+            fields = {}
+        if fields:
+            reviewed_articles += 1
+            review_entries += len(fields)
         try:
             run = active_run(files)
         except BrokenActiveRunError:
@@ -1376,19 +1402,6 @@ def status(ctx: typer.Context):
             pass
         if source_drift(files, run):
             changed_text += 1
-        # Reviews bind to a run, so they must be counted through one. Globbing
-        # the old article-root path reported 0 unconditionally, which reads as
-        # "no review work yet" rather than "this counter is broken".
-        try:
-            fields = read_reviews(run)
-        except ReviewCorruptError:
-            # Skipping silently recreates the same lie in miniature: the
-            # article's real reviews get counted as none. Say so instead.
-            corrupt_reviews += 1
-            continue
-        if fields:
-            reviewed_articles += 1
-            review_entries += len(fields)
 
     schema_yaml = extraction_schema_path(cfg)
     papers = _count_files(cfg.paper_inbox_dir, "*.pdf")
@@ -1421,13 +1434,15 @@ def status(ctx: typer.Context):
         typer.echo(f"{CROSS} broken:      {broken_pointers} broken active-run pointers")
     typer.echo(
         f"reviewed:    {reviewed_articles} articles with reviews "
-        f"({review_entries} entries on active runs)"
+        f"({review_entries} decisions)"
     )
     if corrupt_reviews:
         typer.echo(
-            f"{CROSS} unreadable:  {corrupt_reviews} review files could not be read "
+            f"{CROSS} unreadable:  {len(corrupt_reviews)} review files could not be read "
             f"and are not counted above"
         )
+        for problem in corrupt_reviews:
+            typer.echo(f"  {problem}")
 
 
 @app.command(help="Diagnose configuration and dependency issues.")

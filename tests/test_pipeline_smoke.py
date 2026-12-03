@@ -180,7 +180,7 @@ def test_a_review_write_moves_the_numbers_the_cli_reports(client, run_cli) -> No
     assert after[article_id]["n_reviewed"] == 1
 
     assert "1 articles with reviews" in run_cli("status").output
-    assert "(1 entries on active runs)" in run_cli("status").output
+    assert "(1 decisions)" in run_cli("status").output
 
 
 def test_an_override_survives_into_the_export(client, run_cli) -> None:

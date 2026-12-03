@@ -1,7 +1,7 @@
 """Export extractions as flat files (`litschema export`).
 
 The data records are the all-data view of `specs/explore/spec.md`: every
-active-run value with review corrections applied, error markers skipped,
+review-run value with review corrections applied, error markers skipped,
 identifier backfilled. JSONL writes one record per line verbatim; CSV uses the
 same schema-driven shaping as the DuckDB columns (scalar slots as plain cells,
 multivalued/class-ranged slots as JSON strings).
@@ -50,14 +50,13 @@ class ExportSummary:
     schema_drift: int = 0
     source_drift: int = 0
     stale_articles: list[str] = field(default_factory=list)
-    unlinked_articles: list[str] = field(default_factory=list)
     unfit_entries: int = 0
     value_rows: int = 0
     audit: list[dict] = field(default_factory=list)
 
 
 class StaleRunsError(Exception):
-    """Some active runs were extracted against an older schema; nothing was written.
+    """Some review runs were extracted against an older schema; nothing was written.
 
     Their values can lose their column in a CSV shaped by today's schema, and a
     reviewer's correction with them. A changed `article.md` only moves line
@@ -71,30 +70,9 @@ class StaleRunsError(Exception):
         if more > 0:
             shown += f" and {more} more"
         super().__init__(
-            f"{len(summary.stale_articles)} active run(s) extracted against an older "
+            f"{len(summary.stale_articles)} run(s) extracted against an older "
             f"schema ({shown}). Re-extract them, or pass --allow-stale to export "
             f"anyway; --audit-output marks each stale article."
-        )
-
-
-class UnlinkedElementsError(Exception):
-    """Some articles hold approved list elements the active run has no link to.
-
-    litschema cannot tell whether the run's own elements are the same things,
-    so exporting both could count an element twice. Nothing was written.
-    """
-
-    def __init__(self, summary: ExportSummary):
-        self.summary = summary
-        shown = ", ".join(summary.unlinked_articles[:5])
-        more = len(summary.unlinked_articles) - 5
-        if more > 0:
-            shown += f" and {more} more"
-        super().__init__(
-            f"{len(summary.unlinked_articles)} article(s) hold approved list elements "
-            f"with no link to the active run ({shown}). Link them, activate the run "
-            f"they were approved from, or pass --allow-unlinked to export both sets; "
-            f"--audit-output marks each unlinked element."
         )
 
 
@@ -105,14 +83,13 @@ def export_records(
     audit_out: TextIO | None = None,
     *,
     allow_stale: bool = False,
-    allow_unlinked: bool = False,
     values_out: TextIO | None = None,
     all_runs: bool = False,
 ) -> ExportSummary:
     """Write the records to ``out`` and, when given, one audit record per article.
 
-    Drift is checked for every article before anything is written, so a
-    refusal leaves both files untouched.
+    Every article is read and checked before anything is written, so a refusal
+    leaves the outputs untouched.
     """
     schema = resolve_extraction_schema(cfg)
     id_slot = _identifier_slot(schema.view, schema.root_class)
@@ -138,15 +115,21 @@ def export_records(
             summary.source_drift += 1
         if drift.schema:
             summary.stale_articles.append(item.article_id)
-        if item.unlinked:
-            summary.unlinked_articles.append(item.article_id)
         summary.unfit_entries += len(item.unfit)
         summary.audit.append(audit)
 
     if summary.stale_articles and not allow_stale:
         raise StaleRunsError(summary)
-    if summary.unlinked_articles and not allow_unlinked:
-        raise UnlinkedElementsError(summary)
+
+    rows: list[dict] = []
+    if values_out is not None:
+        root_id = root_identifier_path(schema.view, schema.root_class)
+        rows = [
+            row
+            for item in items
+            for row in value_rows(item.run, root_id=root_id, all_runs=all_runs)
+        ]
+        summary.value_rows = len(rows)
 
     if fmt == "jsonl":
         for item in items:
@@ -158,14 +141,7 @@ def export_records(
         for audit in summary.audit:
             audit_out.write(json.dumps(audit, ensure_ascii=False, sort_keys=True) + "\n")
     if values_out is not None:
-        root_id = root_identifier_path(schema.view, schema.root_class)
-        rows = [
-            row
-            for item in items
-            for row in value_rows(item.run, root_id=root_id, all_runs=all_runs)
-        ]
         _write_value_rows(rows, fmt, values_out)
-        summary.value_rows = len(rows)
     return summary
 
 
@@ -185,29 +161,36 @@ VALUE_COLUMNS = (
     "grade_confidence",
     "grade_issue",
     "reviewer",
-    "review_note",
 )
 
 
-def value_rows(active, *, root_id: str | None = None, all_runs: bool = False):
+def value_rows(review, *, root_id: str | None = None, all_runs: bool = False):
     """One row per value of an article's runs, with its evidence and state.
 
-    Covers the active run, or every published run with ``all_runs``. A row's
-    ``state`` compares that run's value with the curated file: ``verified``,
-    ``corrected``, ``removed``, ``added``, or ``unreviewed``.
+    Covers the review run, or every published run with ``all_runs``. ``state``
+    is ``verified``, ``corrected``, ``removed``, ``added`` or ``unreviewed``;
+    None for other runs of a paper whose review has a base run.
     """
-    from .review_paths import leaf_paths
+    from .curated import base_run
+    from .review_paths import format_path, leaf_paths, parse_path
     from .reviews import controlling_entry, read_reviews
-    from .runs import is_error_run, iter_run_ids, run_files
+    from .runs import BrokenActiveRunError, active_run_id, is_error_run, iter_run_ids, run_files
 
-    article = active.article
-    run_ids = sorted(iter_run_ids(article)) if all_runs else [active.run_id]
+    article = review.article
+    base = base_run(article)
+    try:
+        active_id = active_run_id(article)
+    except BrokenActiveRunError:
+        # A reviewed paper is read without its active pointer.
+        active_id = None
+    run_ids = sorted(iter_run_ids(article)) if all_runs else [review.run_id]
     for run_id in run_ids:
         run = run_files(article, run_id)
         if is_error_run(run):
             continue
         extraction = json.loads(run.extraction.read_text())
         fields = read_reviews(run)
+        has_state = base is None or base.run_id == run_id
         reasoning = _by_path(_read_json(run.reasoning).get("fields"))
         grade = current_grade(run).grade
         bands = grade_bands(grade) if grade else None
@@ -217,7 +200,7 @@ def value_rows(active, *, root_id: str | None = None, all_runs: bool = False):
         def row(
             path: str,
             value,
-            state: str,
+            state: str | None,
             entry: dict | None,
             approved=None,
             *,
@@ -233,7 +216,7 @@ def value_rows(active, *, root_id: str | None = None, all_runs: bool = False):
                 "article_id": article.article_id,
                 "run_id": run_id,
                 "model": model,
-                "active": run_id == active.run_id,
+                "active": run_id == active_id,
                 "path": path,
                 "value": value,
                 "state": state,
@@ -245,17 +228,22 @@ def value_rows(active, *, root_id: str | None = None, all_runs: bool = False):
                 "grade_confidence": graded.get("confidence") if graded else None,
                 "grade_issue": graded.get("issue") if graded else None,
                 "reviewer": (entry or {}).get("reviewer"),
-                "review_note": (entry or {}).get("note"),
             }
 
+        # Added items stand in for a null or empty list.
+        filled_lists = {
+            format_path(parse_path(path)[:-1])
+            for path, entry in fields.items()
+            if (entry.get("override") or {}).get("op") == "add" and path.endswith("]")
+        }
         for path in leaf_paths(extraction):
-            if path == root_id:
+            if path == root_id or path in filled_lists:
                 continue
             key, entry = controlling_entry(path, fields)
             value = _resolve(extraction, path)
             override = (entry or {}).get("override")
             if entry is None:
-                yield row(path, value, "unreviewed", None)
+                yield row(path, value, "unreviewed" if has_state else None, None)
             elif not override:
                 yield row(path, value, "verified", entry)
             elif key != path:
@@ -378,7 +366,6 @@ def audit_record(
         "review": _review_summary(schema, item),
         "grade": _grade_summary(run),
         "fields": item.fields,
-        "unlinked": item.unlinked,
         "unfit": item.unfit,
     }
 

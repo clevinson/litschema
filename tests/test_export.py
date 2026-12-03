@@ -3,8 +3,10 @@ from __future__ import annotations
 import csv
 import io
 import json
+import shutil
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from litschema import cli
@@ -288,7 +290,7 @@ def test_export_refuses_a_run_extracted_against_an_older_schema(tmp_path: Path) 
     refused = _export(project, tmp_path)
 
     assert refused.exit_code == 2, refused.output
-    assert "1 active run(s) extracted against an older schema" in refused.output
+    assert "1 run(s) extracted against an older schema" in refused.output
     assert "old" in refused.output
     assert "--allow-stale" in refused.output
     # Nothing half-written: a refused export leaves no files behind.
@@ -365,39 +367,203 @@ def test_export_summary_refuses_schema_drift_and_counts_source_drift(tmp_path: P
     assert {json.loads(line)["article_id"] for line in out.getvalue().splitlines()} == {"a", "old"}
 
 
-def test_export_refuses_approved_elements_the_active_run_has_no_link_to(tmp_path: Path) -> None:
-    """Approved from one run, then a second run activated: both sets or neither."""
+def _two_runs(tmp_path: Path) -> tuple[Path, Path]:
+    """Run A is reviewed; run B is active."""
+    from .helpers import RUN_B, publish_test_run, review_test_run
+
+    project = _project(tmp_path)
+    schema = project / "schema" / "agriculture_extraction.yaml"
+    schema.write_text(
+        schema.read_text().replace("      sample_size:\n", "      title: {}\n      sample_size:\n", 1)
+    )
+    record = {"article_id": "a", "study_type": "field_trial", "title": "Title A"}
+    article = _write_article(project, "a", record)
+    review_test_run(article, {"title": {}})
+    publish_test_run(article, {**record, "title": "Title B"}, run_id=RUN_B)
+    return project, article
+
+
+def _break(article: Path, how: str) -> None:
+    from .helpers import TEST_RUN_ID
+
+    if how == "corrupt":
+        (article / "curated.json").write_text("{not json")
+    elif how == "unsound":
+        data = json.loads((article / "curated.json").read_text())
+        data["removed"] = [{"path": "crops[7]"}]
+        (article / "curated.json").write_text(json.dumps(data))
+    else:
+        shutil.rmtree(article / "extraction-runs" / TEST_RUN_ID)
+
+
+BREAKS = pytest.mark.parametrize("how", ["corrupt", "unsound", "missing base"])
+
+
+def test_export_uses_the_base_run_when_another_is_active(tmp_path: Path) -> None:
+    from .helpers import TEST_RUN_ID
+
+    project, _ = _two_runs(tmp_path)
+
+    audit, _ = _audit(project, tmp_path)
+
+    assert audit["a"]["run_id"] == TEST_RUN_ID
+    assert audit["a"]["fields"] == {"title": {}}
+    assert "unlinked" not in audit["a"]
+    (row,) = csv.DictReader(io.StringIO((tmp_path / "out.csv").read_text()))
+    assert row["title"] == "Title A"
+
+
+@BREAKS
+def test_export_names_a_paper_with_a_broken_file(tmp_path: Path, how: str) -> None:
+    project, article = _two_runs(tmp_path)
+    _write_article(project, "0-sound", {"article_id": "0-sound"})
+    _break(article, how)
+
+    result = _export(project, tmp_path, "--values-output", str(tmp_path / "values.csv"))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    (line,) = [line for line in result.output.splitlines() if "curated.json" in line]
+    assert "exported" not in result.output
+    assert f" a: {article / 'curated.json'}" in line
+    for name in ("out.csv", "audit.jsonl", "values.csv"):
+        assert not (tmp_path / name).exists()
+
+
+def test_a_failed_export_keeps_the_previous_files(tmp_path: Path) -> None:
+    project, article = _two_runs(tmp_path)
+    assert _export(project, tmp_path).exit_code == 0
+    before = (tmp_path / "out.csv").read_bytes()
+    _break(article, "corrupt")
+
+    assert _export(project, tmp_path).exit_code == 1
+    assert (tmp_path / "out.csv").read_bytes() == before
+
+
+def test_export_names_a_paper_with_a_broken_active_pointer(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    article = _write_article(project, "a", {"article_id": "a"})
+    (article / "active-run.json").write_text("{not json")
+
+    result = _export(project, tmp_path)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "a: " in result.output
+    assert not (tmp_path / "out.csv").exists()
+
+
+def test_a_reviewed_paper_exports_with_a_broken_active_pointer(tmp_path: Path) -> None:
+    project, article = _two_runs(tmp_path)
+    (article / "active-run.json").write_text("{not json")
+    values = tmp_path / "values.jsonl"
+
+    result = _export(project, tmp_path, "--values-output", str(values))
+
+    assert result.exit_code == 0, result.output
+    (row,) = csv.DictReader(io.StringIO((tmp_path / "out.csv").read_text()))
+    assert row["title"] == "Title A"
+
+
+def test_stale_check_judges_the_review_run(tmp_path: Path) -> None:
+    from .helpers import RUN_B, TEST_RUN_ID, publish_test_run
+
+    project, article = _two_runs(tmp_path)
+    record = {"article_id": "a", "title": "Title B"}
+    publish_test_run(article, record, run_id=RUN_B, schema_hash="sha256:older")
+    assert _export(project, tmp_path).exit_code == 0
+
+    run_json = article / "extraction-runs" / TEST_RUN_ID / "run.json"
+    run_json.write_text(json.dumps({**json.loads(run_json.read_text()), "schema_hash": "sha256:older"}))
+    publish_test_run(article, record, run_id=RUN_B)
+    assert _export(project, tmp_path).exit_code == 2
+    assert _export(project, tmp_path, "--allow-stale").exit_code == 0
+
+
+def test_allow_stale_leaves_out_and_counts_unfit_values(tmp_path: Path) -> None:
     from .helpers import publish_test_run, review_test_run
 
     project = _project(tmp_path)
-    record = {"article_id": "a", "study_type": "field_trial", "crops": ["maize", "wheat"]}
-    article = _write_article(project, "a", record)
-    review_test_run(article, {"crops[0]": {}, "study_type": {}})
-    publish_test_run(article, record, run_id="01TESTRUN0000000000000000B")
-    args = ["--config", str(project / "litschema.yaml"), "export"]
-
-    refused = runner.invoke(cli.app, [*args, "--output", str(tmp_path / "out.jsonl")])
-
-    assert refused.exit_code == 2
-    assert "no link to the active run (a)" in refused.output
-    assert "--allow-unlinked" in refused.output
-    assert not (tmp_path / "out.jsonl").exists()
-
-    audit_file = tmp_path / "audit.jsonl"
-    allowed = runner.invoke(
-        cli.app,
-        [*args, "--allow-unlinked", "--output", str(tmp_path / "out.jsonl"),
-         "--audit-output", str(audit_file)],
+    article = _write_article(project, "a", {"article_id": "a"})
+    publish_test_run(
+        article, {"article_id": "a", "sample_size": 12}, schema_hash="sha256:older"
     )
+    review_test_run(article, {"sample_size": {"override": {"op": "replace", "value": "many"}}})
 
-    assert allowed.exit_code == 0, allowed.output
-    assert "unlinked: 1 article(s)" in allowed.output
-    exported = json.loads((tmp_path / "out.jsonl").read_text())
-    assert exported["crops"] == ["maize", "wheat", "maize"]
-    audit = json.loads(audit_file.read_text())
-    assert len(audit["unlinked"]) == 1 and audit["unlinked"][0].startswith("crops[")
-    # Values outside lists carry across runs.
-    assert audit["fields"] == {"study_type": {}}
+    result = _export(project, tmp_path, "--allow-stale")
+
+    assert result.exit_code == 0, result.output
+    assert "unfit: 1 approved value(s)" in result.output
+    (row,) = csv.DictReader(io.StringIO((tmp_path / "out.csv").read_text()))
+    assert row["sample_size"] == ""
+
+
+def _all_rows(project: Path, tmp_path: Path) -> list[dict]:
+    values = tmp_path / "values.jsonl"
+    result = runner.invoke(
+        cli.app,
+        ["--config", str(project / "litschema.yaml"), "export", "--output",
+         str(tmp_path / "out.jsonl"), "--values-output", str(values), "--all-runs"],
+    )
+    assert result.exit_code == 0, result.output
+    return [json.loads(line) for line in values.read_text().splitlines()]
+
+
+def test_all_runs_rows_have_no_state_off_the_base(tmp_path: Path) -> None:
+    from .helpers import RUN_B, review_test_run
+
+    project, article = _two_runs(tmp_path)
+    review_test_run(article, {"crops[0]": {"override": {"op": "add", "value": "rice"}}},
+                    schema=_schema(project))
+
+    rows = _all_rows(project, tmp_path)
+
+    b_rows = [r for r in rows if r["run_id"] == RUN_B]
+    assert {r["path"] for r in b_rows} == {"study_type", "title"}
+    assert all(r["state"] is None and r["approved_value"] is None for r in b_rows)
+    a_rows = [r for r in rows if r["run_id"] != RUN_B]
+    assert {r["path"]: r["state"] for r in a_rows} == {
+        "study_type": "unreviewed", "title": "verified", "crops[0]": "added",
+    }
+    assert all(r["active"] for r in b_rows) and not any(r["active"] for r in a_rows)
+    assert "review_note" not in rows[0]
+
+
+def test_all_runs_rows_are_unreviewed_without_a_curated_file(tmp_path: Path) -> None:
+    from .helpers import RUN_B
+
+    project, article = _two_runs(tmp_path)
+    (article / "curated.json").unlink()
+
+    rows = _all_rows(project, tmp_path)
+
+    assert {r["run_id"] for r in rows} > {RUN_B}
+    assert {r["state"] for r in rows} == {"unreviewed"}
+
+
+def test_added_items_stand_in_for_a_null_list_in_value_rows(tmp_path: Path) -> None:
+    from .helpers import review_test_run
+
+    project = _project(tmp_path)
+    article = _write_article(project, "a", {"article_id": "a", "crops": None})
+    review_test_run(article, {"crops[0]": {"override": {"op": "add", "value": "rice"}}},
+                    schema=_schema(project))
+
+    assert [(r["path"], r["state"]) for r in _all_rows(project, tmp_path)] == [
+        ("crops[0]", "added")
+    ]
+
+
+def _schema(project: Path):
+    from litschema.schema_resolution import resolve_extraction_schema
+
+    return resolve_extraction_schema(load_config(project / "litschema.yaml", reload=True))
+
+
+def test_export_has_no_allow_unlinked_option(tmp_path: Path) -> None:
+    result = _export(_project(tmp_path), tmp_path, "--allow-unlinked")
+
+    assert result.exit_code == 2
 
 
 def test_validate_checks_curated_files(tmp_path: Path) -> None:
@@ -416,13 +582,12 @@ def test_validate_checks_curated_files(tmp_path: Path) -> None:
 
     curated = article / "curated.json"
     data = json.loads(curated.read_text())
-    (key,) = data["elements"]
-    data["elements"][key]["origins"][0]["path"] = "crops[7]"
+    data["values"]["crops[7]"] = data["values"].pop("crops[0]")
     curated.write_text(json.dumps(data))
 
     broken = runner.invoke(cli.app, args)
     assert broken.exit_code == 1
-    assert "crops[7] does not exist" in broken.output
+    assert "values crops[7] names nothing in the base run" in broken.output
     assert "0/1 curated files sound" in broken.output
 
 
@@ -442,7 +607,7 @@ def test_values_output_has_one_row_per_value_with_evidence_and_state(tmp_path: P
     publish_test_run(article, record, reasoning=reasoning)
     review_test_run(article, {
         "study_type": {},
-        "sample_size": {"override": {"op": "replace", "value": 18}, "note": "table 1"},
+        "sample_size": {"override": {"op": "replace", "value": 18}},
         "crops[1]": {"override": {"op": "remove"}},
         "crops[2]": {"override": {"op": "add", "value": "rice"}},
     })
@@ -462,24 +627,23 @@ def test_values_output_has_one_row_per_value_with_evidence_and_state(tmp_path: P
         "path": "study_type", "value": "field_trial", "state": "verified",
         "approved_value": None, "basis": "stated", "source_lines": "L3", "note": None,
         "grade_band": None, "grade_confidence": None, "grade_issue": None,
-        "reviewer": None, "review_note": None,
+        "reviewer": None,
     }
     assert (rows["sample_size"]["state"], rows["sample_size"]["approved_value"]) == ("corrected", 18)
-    assert rows["sample_size"]["review_note"] == "table 1"
     assert rows["crops[0]"]["state"] == "unreviewed"
     # Evidence cited on the list reaches each member.
     assert rows["crops[0]"]["basis"] == "inferred"
     assert rows["crops[1]"]["state"] == "removed"
     assert (rows["crops[2]"]["state"], rows["crops[2]"]["approved_value"]) == ("added", "rice")
 
-    # Every run, scored against the same approvals.
+    # Every run; only the base run's rows have a state.
     result = runner.invoke(cli.app, [*args, "--all-runs", "--format", "csv"])
     assert result.exit_code == 0, result.output
     table = list(csv.DictReader(io.StringIO(values.read_text())))
     by_run = {(r["run_id"], r["path"]): r for r in table}
-    assert by_run[(second, "sample_size")]["state"] == "verified"
+    assert by_run[(second, "sample_size")]["state"] == ""
     assert by_run[(second, "sample_size")]["active"] == "false"
-    assert by_run[(second, "study_type")]["state"] == "verified"
+    assert by_run[(second, "study_type")]["state"] == ""
     assert len({r["run_id"] for r in table}) == 2
 
     alone = runner.invoke(cli.app, ["--config", str(project / "litschema.yaml"), "export", "--all-runs"])

@@ -503,7 +503,12 @@ def test_runs_list_reports_a_pointer_naming_a_run_that_is_gone(
 
     result = runner.invoke(cli.app, ["runs", "list", "smith-2024"])
 
-    assert "not a published run" in result.output
+    assert result.output.splitlines()[0].endswith(
+        "active-run.json for smith-2024 names 01GONE00000000000000000000, "
+        "which is not a published run"
+    )
+    assert isinstance(result.exception, SystemExit)
+    assert "unknown model" in result.output
     # The listing still completes — the point is to show which run is damaged —
     # but the command fails, so automation can tell this from a healthy store.
     assert result.exit_code == 1, result.output
@@ -653,6 +658,155 @@ def test_agent_record_extraction_rejects_unknown_article(tmp_path: Path, monkeyp
     assert "unknown article: nope" in result.output
 
 
+def _stage(article_dir: Path, title: str) -> None:
+    (article_dir / "agent-extraction.json").write_text(
+        json.dumps({"article_id": "smith-2024", "title": title})
+    )
+    (article_dir / "agent-reasoning.json").write_text(
+        json.dumps({"fields": [{"path": ".title", "source_lines": "L3", "basis": "stated"}]})
+    )
+
+
+def _publish(cfg):
+    from litschema.articles import article_files
+    from litschema.runs import publish_run
+
+    return publish_run(
+        cfg, article_files(cfg, "smith-2024"), created_at="2026-01-01T00:00:00+00:00"
+    )
+
+
+def _reviewed(tmp_path: Path):
+    """Run A published and reviewed, with a second extraction staged."""
+    from litschema.reviews import upsert_review
+
+    cfg, article_dir = _publishable_project(tmp_path)
+    run_a, _ = _publish(cfg)
+    upsert_review(run_a, "title", {})
+    _stage(article_dir, "Better title")
+    return cfg, article_dir, run_a
+
+
+def test_publishing_does_not_take_over_a_reviewed_paper(tmp_path: Path) -> None:
+    from litschema.runs import iter_run_ids
+
+    cfg, article_dir, run_a = _reviewed(tmp_path)
+    names = ("active-run.json", "curated.json")
+    before = [(article_dir / name).read_bytes() for name in names]
+
+    run_b, activated = _publish(cfg)
+
+    assert activated is False
+    assert [(article_dir / name).read_bytes() for name in names] == before
+    assert iter_run_ids(run_a.article) == sorted([run_a.run_id, run_b.run_id])
+
+
+def test_publishing_activates_an_unreviewed_paper(tmp_path: Path) -> None:
+    cfg, article_dir = _publishable_project(tmp_path)
+    _publish(cfg)
+    _stage(article_dir, "Better title")
+
+    run, activated = _publish(cfg)
+
+    assert activated is True
+    assert json.loads((article_dir / "active-run.json").read_text()) == {"run_id": run.run_id}
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_record_extraction_says_why_a_run_was_not_activated(
+    tmp_path: Path, monkeypatch, corrupt: bool
+) -> None:
+    cfg, article_dir, run_a = _reviewed(tmp_path)
+    monkeypatch.setattr(cli, "_require_project", lambda ctx=None: SimpleNamespace(config=cfg))
+    if corrupt:
+        (article_dir / "curated.json").write_text("{not json")
+
+    result = CliRunner().invoke(cli.app, ["agent", "record-extraction", "smith-2024"])
+
+    assert result.exit_code == 0, result.output
+    reason = (
+        "this paper's curated file can't be read"
+        if corrupt
+        else f"this paper's review is based on {run_a.run_id}"
+    )
+    assert f"published, not activated: {reason}" in result.output
+    pointer = json.loads((article_dir / "active-run.json").read_text())
+    assert pointer == {"run_id": run_a.run_id}
+
+
+def test_an_error_marker_on_a_reviewed_paper_is_reported_as_one(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg, article_dir, _ = _reviewed(tmp_path)
+    monkeypatch.setattr(cli, "_require_project", lambda ctx=None: SimpleNamespace(config=cfg))
+    (article_dir / "agent-extraction.json").write_text(
+        json.dumps({"article_id": "smith-2024", "error": True, "reason": "bad scan"})
+    )
+    (article_dir / "agent-reasoning.json").unlink()
+
+    result = CliRunner().invoke(cli.app, ["agent", "record-extraction", "smith-2024"])
+
+    assert result.exit_code == 0, result.output
+    assert "published inactive (error marker)" in result.output
+
+
+def test_runs_list_marks_only_the_base_run_reviewed(tmp_path: Path, monkeypatch) -> None:
+    from litschema.articles import article_files
+    from litschema.runs import activate_run
+
+    cfg, article_dir, run_a = _reviewed(tmp_path)
+    monkeypatch.setattr(cli, "_require_project", lambda ctx=None: SimpleNamespace(config=cfg))
+    run_b, _ = _publish(cfg)
+    activate_run(article_files(cfg, "smith-2024"), run_b.run_id)
+
+    result = CliRunner().invoke(cli.app, ["runs", "list", "smith-2024"])
+
+    assert result.exit_code == 0, result.output
+    lines = {line.split()[0]: line for line in result.output.splitlines()}
+    assert lines[run_a.run_id].endswith("[reviewed]")
+    assert lines[run_b.run_id].endswith("[active]")
+    # Review counts follow the base run.
+    status = CliRunner().invoke(cli.app, ["status"])
+    assert "1 articles with reviews (1 decisions)" in status.output
+
+
+@pytest.mark.parametrize("how", ["corrupt", "missing base", "no runs"])
+def test_status_and_runs_list_report_a_broken_review_and_keep_going(
+    tmp_path: Path, monkeypatch, how: str
+) -> None:
+    import shutil
+
+    from tests.helpers import publish_test_run
+
+    cfg, article_dir, run_a = _reviewed(tmp_path)
+    monkeypatch.setattr(cli, "_require_project", lambda ctx=None: SimpleNamespace(config=cfg))
+    run_b, _ = _publish(cfg)
+    other = cfg.article_store_dir / "zeta"
+    other.mkdir()
+    (other / "article-metadata.json").write_text(json.dumps({"id": "zeta"}))
+    publish_test_run(other, {"article_id": "zeta"})
+    if how == "corrupt":
+        (article_dir / "curated.json").write_text("{not json")
+    elif how == "missing base":
+        shutil.rmtree(run_a.run_dir)
+    else:
+        shutil.rmtree(article_dir / "extraction-runs")
+        (article_dir / "active-run.json").unlink()
+
+    listing = CliRunner().invoke(cli.app, ["runs", "list"])
+    status = CliRunner().invoke(cli.app, ["status"])
+
+    assert listing.exit_code == 1, listing.output
+    assert isinstance(listing.exception, SystemExit)
+    assert f"smith-2024: {article_dir / 'curated.json'}" in listing.output
+    assert "zeta" in listing.output
+    assert (run_b.run_id in listing.output) == (how != "no runs")
+    assert status.exit_code == 0, status.output
+    assert "1 review files could not be read" in status.output
+    assert f"smith-2024: {article_dir / 'curated.json'}" in status.output
+    assert "0 articles with reviews" in status.output
+
+
 # ── runs list / activate ─────────────────────────────────────────────────────
 
 
@@ -756,7 +910,7 @@ def test_status_counts_reviews_bound_to_the_active_run(tmp_path: Path, monkeypat
 
     output = runner.invoke(cli.app, ["status"]).output
     assert "1 articles with reviews" in output
-    assert "(1 entries on active runs)" in output
+    assert "(1 decisions)" in output
 
 
 def test_assemble_recognises_the_same_pdf_under_another_filename(tmp_path: Path) -> None:
