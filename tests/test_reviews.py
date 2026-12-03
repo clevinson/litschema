@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from litschema.articles import article_files
-from litschema.config import LitSchemaConfig
 from litschema.review_paths import InvalidReviewPathError, leaf_paths, parse_path
 from litschema.reviews import (
     OVERRIDDEN,
@@ -32,33 +31,7 @@ from litschema.reviews import (
 )
 from litschema.runs import run_files
 
-from .helpers import TEST_RUN_ID, publish_test_run
-
-RUN_B = "01TESTRUN0000000000000000B"
-
-
-def _cfg(project: Path) -> LitSchemaConfig:
-    return LitSchemaConfig(
-        config_path=project / "litschema.yaml",
-        project_root=project,
-        data_dir=project / "data",
-        schema_dir=project / "schema",
-        references_dir=project / "references",
-        tracking_xlsx=project / "t.xlsx",
-        paper_inbox_dir=project / "papers-inbox",
-        static_site_dir=project / "static-site",
-        article_store_dir=project / "data" / "papers",
-        raw={},
-    )
-
-
-def _run(tmp_path: Path, extraction: dict, run_id: str = TEST_RUN_ID):
-    cfg = _cfg(tmp_path)
-    files = article_files(cfg, "a")
-    files.article_dir.mkdir(parents=True, exist_ok=True)
-    files.metadata.write_text(json.dumps({"id": "a"}))
-    publish_test_run(files.article_dir, extraction, run_id=run_id)
-    return run_files(files, run_id)
+from .helpers import RUN_B, TEST_RUN_ID, make_cfg, make_run, publish_test_run
 
 
 def _stored(run) -> dict:
@@ -113,7 +86,7 @@ def test_leaf_paths_skips_containers() -> None:
 
 
 def test_accept_stores_the_value_and_its_source_run(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
     fields = upsert_review(run, "title", {})
 
@@ -126,7 +99,7 @@ def test_accept_stores_the_value_and_its_source_run(tmp_path: Path) -> None:
 
 
 def test_a_value_inside_a_list_element_mints_the_element_id(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
     upsert_review(run, "experiments[1].ph", {})
 
@@ -135,9 +108,7 @@ def test_a_value_inside_a_list_element_mints_the_element_id(tmp_path: Path) -> N
     assert stored["elements"] == {
         f"experiments[{eid}]": {"origins": [{"run": TEST_RUN_ID, "path": "experiments[1]"}]}
     }
-    assert stored["values"] == {
-        f"experiments[{eid}].ph": {"value": 7.0, "source": TEST_RUN_ID}
-    }
+    assert stored["values"] == {f"experiments[{eid}].ph": {"value": 7.0, "source": TEST_RUN_ID}}
 
 
 def test_element_ids_are_stable_and_letters_only() -> None:
@@ -148,7 +119,7 @@ def test_element_ids_are_stable_and_letters_only() -> None:
 
 
 def test_scalar_list_members_are_elements_too(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
     fields = upsert_review(run, "tags[1]", {})
 
@@ -158,7 +129,7 @@ def test_scalar_list_members_are_elements_too(tmp_path: Path) -> None:
 
 
 def test_nested_lists_nest_ids(tmp_path: Path) -> None:
-    run = _run(tmp_path, {"article_id": "a", "outer": [{"inner": [{"v": 1}, {"v": 2}]}]})
+    run = make_run(tmp_path, {"article_id": "a", "outer": [{"inner": [{"v": 1}, {"v": 2}]}]})
 
     upsert_review(run, "outer[0].inner[1].v", {})
 
@@ -169,7 +140,7 @@ def test_nested_lists_nest_ids(tmp_path: Path) -> None:
 
 
 def test_a_file_with_no_entries_is_removed(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[0].ph", {})
     assert curated_path(run.article).is_file()
 
@@ -179,7 +150,7 @@ def test_a_file_with_no_entries_is_removed(tmp_path: Path) -> None:
 
 
 def test_keys_are_written_sorted(tmp_path: Path) -> None:
-    run = _run(tmp_path, {"article_id": "a", "b": 1, "a": 2})
+    run = make_run(tmp_path, {"article_id": "a", "b": 1, "a": 2})
     upsert_review(run, "b", {})
     upsert_review(run, "a", {})
     assert list(_stored(run)["values"]) == ["a", "b"]
@@ -189,7 +160,7 @@ def test_keys_are_written_sorted(tmp_path: Path) -> None:
 
 
 def test_correct_stores_a_differing_value(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
     fields = upsert_review(
         run, "experiments[0].ph", {"override": {"op": "replace", "value": 6.5}, "note": "table 2"}
@@ -204,14 +175,14 @@ def test_correct_stores_a_differing_value(tmp_path: Path) -> None:
 
 
 def test_correcting_back_to_the_runs_value_reads_as_verified(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     fields = upsert_review(run, "title", {"override": {"op": "replace", "value": "T"}})
     assert fields == {"title": {}}
     assert effective_state("title", fields) == VERIFIED
 
 
 def test_clearing_a_value_is_a_correction_to_null(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
     fields = upsert_review(run, "title", {"override": {"op": "remove"}})
 
@@ -221,7 +192,7 @@ def test_clearing_a_value_is_a_correction_to_null(tmp_path: Path) -> None:
 
 
 def test_removing_an_element_marks_it_and_drops_its_values(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[1].ph", {})
 
     fields = upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
@@ -243,7 +214,7 @@ def test_removing_an_element_marks_it_and_drops_its_values(tmp_path: Path) -> No
 
 
 def test_nothing_is_reviewed_beneath_a_removed_element(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
 
     with pytest.raises(ReviewContractError, match="removed"):
@@ -253,7 +224,7 @@ def test_nothing_is_reviewed_beneath_a_removed_element(tmp_path: Path) -> None:
 
 
 def test_adding_elements_appends_in_the_order_given(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
     upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
     fields = upsert_review(
@@ -269,7 +240,7 @@ def test_adding_elements_appends_in_the_order_given(tmp_path: Path) -> None:
 
 
 def test_re_adding_at_an_added_index_edits_that_element(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
 
     upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E9"}}})
@@ -291,7 +262,7 @@ def test_re_adding_at_an_added_index_edits_that_element(tmp_path: Path) -> None:
     ],
 )
 def test_contract_violations_store_nothing(tmp_path: Path, path, entry, match) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
     with pytest.raises(ReviewContractError, match=match):
         upsert_review(run, path, entry)
@@ -300,11 +271,9 @@ def test_contract_violations_store_nothing(tmp_path: Path, path, entry, match) -
 
 
 def test_adding_a_property_the_run_lacks(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
 
-    fields = upsert_review(
-        run, "experiments[1].yield", {"override": {"op": "add", "value": 4.4}}
-    )
+    fields = upsert_review(run, "experiments[1].yield", {"override": {"op": "add", "value": 4.4}})
 
     assert fields == {"experiments[1].yield": {"override": {"op": "add", "value": 4.4}}}
     assert effective_extraction(run)["experiments"][1] == {"id": "E2", "ph": 7.0, "yield": 4.4}
@@ -313,7 +282,7 @@ def test_adding_a_property_the_run_lacks(tmp_path: Path) -> None:
 
 
 def test_accepting_a_container_writes_one_entry_per_leaf(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[0].ph", {"override": {"op": "replace", "value": 6.5}})
 
     fields = upsert_review(run, "experiments", {"reviewer": "0000-0002-1825-0097"})
@@ -334,7 +303,7 @@ def test_accepting_a_container_writes_one_entry_per_leaf(tmp_path: Path) -> None
 
 
 def test_unreview_clears_a_section_and_its_removals(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "title", {})
     upsert_review(run, "experiments[0]", {})
     upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
@@ -347,7 +316,7 @@ def test_unreview_clears_a_section_and_its_removals(tmp_path: Path) -> None:
 
 
 def test_unreview_needs_confirmation_to_discard_a_note_below(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[0].ph", {"note": "checked"})
 
     with pytest.raises(ReviewContractError, match="confirm"):
@@ -358,7 +327,7 @@ def test_unreview_needs_confirmation_to_discard_a_note_below(tmp_path: Path) -> 
 
 
 def test_unreview_restores_a_removed_element(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
 
     assert unreview_subtree(run, "experiments[1]") == {}
@@ -366,7 +335,7 @@ def test_unreview_restores_a_removed_element(tmp_path: Path) -> None:
 
 
 def test_unreview_deletes_an_added_element(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
 
     assert unreview_subtree(run, "experiments[2]") == {}
@@ -377,10 +346,10 @@ def test_unreview_deletes_an_added_element(tmp_path: Path) -> None:
 
 
 def test_a_second_run_is_scored_against_the_approved_values(tmp_path: Path) -> None:
-    first = _run(tmp_path, {"article_id": "a", "title": "T", "year": 2020, "n": 3})
+    first = make_run(tmp_path, {"article_id": "a", "title": "T", "year": 2020, "n": 3})
     upsert_review(first, "title", {})
     upsert_review(first, "year", {"override": {"op": "replace", "value": 2021}})
-    second = _run(tmp_path, {"article_id": "a", "title": "T", "year": 2020, "n": 4}, RUN_B)
+    second = make_run(tmp_path, {"article_id": "a", "title": "T", "year": 2020, "n": 4}, RUN_B)
 
     fields = read_reviews(second)
 
@@ -393,18 +362,18 @@ def test_a_second_run_is_scored_against_the_approved_values(tmp_path: Path) -> N
 
 
 def test_booleans_and_numbers_do_not_compare_equal(tmp_path: Path) -> None:
-    first = _run(tmp_path, {"article_id": "a", "flag": True})
+    first = make_run(tmp_path, {"article_id": "a", "flag": True})
     upsert_review(first, "flag", {})
-    second = _run(tmp_path, {"article_id": "a", "flag": 1}, RUN_B)
+    second = make_run(tmp_path, {"article_id": "a", "flag": 1}, RUN_B)
 
     assert read_reviews(second)["flag"] == {"override": {"op": "replace", "value": True}}
 
 
 def test_elements_approved_from_another_run_are_unlinked(tmp_path: Path) -> None:
-    first = _run(tmp_path, NESTED)
+    first = make_run(tmp_path, NESTED)
     upsert_review(first, "experiments[0].ph", {})
     upsert_review(first, "title", {})
-    second = _run(tmp_path, NESTED, RUN_B)
+    second = make_run(tmp_path, NESTED, RUN_B)
 
     eid = element_id(TEST_RUN_ID, "experiments[0]")
     assert unlinked_elements(first) == []
@@ -418,9 +387,11 @@ def test_elements_approved_from_another_run_are_unlinked(tmp_path: Path) -> None
 
 
 def test_linking_an_element_to_a_second_run_clears_the_unlinked_state(tmp_path: Path) -> None:
-    first = _run(tmp_path, NESTED)
+    first = make_run(tmp_path, NESTED)
     upsert_review(first, "experiments[0].ph", {})
-    second = _run(tmp_path, {**NESTED, "experiments": list(reversed(NESTED["experiments"]))}, RUN_B)
+    second = make_run(
+        tmp_path, {**NESTED, "experiments": list(reversed(NESTED["experiments"]))}, RUN_B
+    )
     stored = _stored(first)
     (key,) = stored["elements"]
     stored["elements"][key]["origins"].append({"run": RUN_B, "path": "experiments[1]"})
@@ -435,7 +406,7 @@ def test_linking_an_element_to_a_second_run_clears_the_unlinked_state(tmp_path: 
 
 
 def test_progress_counts_verified_corrected_removed_and_added(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "title", {})
     upsert_review(run, "experiments[0].ph", {"override": {"op": "replace", "value": 6.5}})
     upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
@@ -452,7 +423,7 @@ def test_progress_counts_verified_corrected_removed_and_added(tmp_path: Path) ->
 
 
 def test_identifiers_inside_elements_are_review_work(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     progress = review_progress(run, exclude={"article_id"})
     assert progress["n_fields"] == 8  # experiments[*].id are counted
 
@@ -467,36 +438,43 @@ def test_identifiers_inside_elements_are_review_work(tmp_path: Path) -> None:
         (json.dumps({"version": 2, "fields": {}}), "not a version 1"),
         (json.dumps({"version": 1, "elements": [], "values": {}}), "no usable"),
         (json.dumps({"version": 1, "elements": {}, "values": {"a..b": {"value": 1}}}), "malformed"),
-        (json.dumps({"version": 1, "elements": {}, "values": {"a": {"note": "n"}}}), "needs a value"),
+        (
+            json.dumps({"version": 1, "elements": {}, "values": {"a": {"note": "n"}}}),
+            "needs a value",
+        ),
         (
             json.dumps({"version": 1, "elements": {}, "values": {"e[abcdefgh].x": {"value": 1}}}),
             "has no entry",
         ),
         (
-            json.dumps({
-                "version": 1,
-                "elements": {
-                    "e[abcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True}
-                },
-                "values": {"e[abcdefgh].x": {"value": 1}},
-            }),
+            json.dumps(
+                {
+                    "version": 1,
+                    "elements": {
+                        "e[abcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True}
+                    },
+                    "values": {"e[abcdefgh].x": {"value": 1}},
+                }
+            ),
             "removed element",
         ),
         (
-            json.dumps({
-                "version": 1,
-                "elements": {
-                    "e[abcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True},
-                    "e[bbcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True},
-                },
-                "values": {},
-            }),
+            json.dumps(
+                {
+                    "version": 1,
+                    "elements": {
+                        "e[abcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True},
+                        "e[bbcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True},
+                    },
+                    "values": {},
+                }
+            ),
             "both claim",
         ),
     ],
 )
 def test_a_corrupt_file_is_explicit_and_protected(tmp_path: Path, payload, match) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     curated_path(run.article).write_text(payload)
 
     with pytest.raises(ReviewCorruptError, match=match):
@@ -507,7 +485,7 @@ def test_a_corrupt_file_is_explicit_and_protected(tmp_path: Path, payload, match
 
 
 def test_validation_names_each_broken_link(tmp_path: Path) -> None:
-    run = _run(tmp_path, NESTED)
+    run = make_run(tmp_path, NESTED)
     upsert_review(run, "experiments[0].ph", {})
     assert validation_problems(run.article) == []
 
@@ -579,7 +557,7 @@ DATA = {
 def _schema_run(tmp_path: Path, schema_text: str = SCHEMA):
     from litschema.schema_resolution import resolve_extraction_schema
 
-    cfg = _cfg(tmp_path)
+    cfg = make_cfg(tmp_path)
     (tmp_path / "schema").mkdir(parents=True, exist_ok=True)
     (tmp_path / "schema" / "extraction.yaml").write_text(schema_text)
     files = article_files(cfg, "a")
