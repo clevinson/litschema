@@ -900,6 +900,10 @@ def run_flow(harness: Harness) -> None:
             view_only_flow(page, harness, harness.values_article)
             stale_tab_flow(page, harness, harness.stale_article)
             broken_review_flow(page, harness, harness.stale_article)
+            guarded = guarded_page(browser)
+            double_delete_flow(guarded, harness, harness.values_article)
+            loading_flow(guarded, harness, harness.values_article, harness.stale_article)
+            failed_review_flow(guarded, harness, harness.values_article)
 
         print("\n[console]")
         real = [e for e in page_errors if "favicon" not in e.lower()]
@@ -1198,6 +1202,246 @@ def version_1_grade_flow(page, base: str, article: str) -> None:
 
 
 SHOTS: Path | None = None
+
+# Wraps fetch so a check can delay writes, hold or fail the review request, and
+# list the writes the page sent.
+FETCH_CONTROL = """
+window.__sent = []; window.__writeDelay = 0; window.__failReview = false; window.__hold = null;
+const realFetch = window.fetch;
+window.fetch = async (url, options = {}) => {
+  const method = options.method || "GET";
+  const review = String(url).includes("/api/curation/");
+  if (method !== "GET") {
+    window.__sent.push(method + " " + url);
+    if (window.__writeDelay) await new Promise(done => setTimeout(done, window.__writeDelay));
+  } else if (review && window.__failReview) {
+    return new Response("{}", { status: 500 });
+  }
+  const response = await realFetch(url, options);
+  if (method === "GET" && review && window.__hold) {
+    const gate = window.__hold;
+    window.__hold = null;
+    await gate;
+  }
+  return response;
+};
+"""
+
+
+def guarded_page(browser):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda e: page_errors.append(str(e)))
+    page.add_init_script(FETCH_CONTROL)
+    return page
+
+
+def review_bytes(harness: Harness, article: str) -> bytes | None:
+    path = harness.project / "data" / "papers" / article / "curated.json"
+    return path.read_bytes() if path.exists() else None
+
+
+def write_review(harness: Harness, article: str, content: bytes | None) -> None:
+    path = harness.project / "data" / "papers" / article / "curated.json"
+    if content is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(content)
+
+
+def send(harness: Harness, article: str, method: str, body: dict | None = None, suffix: str = "") -> None:
+    request = urllib.request.Request(
+        f"{harness.base}/api/curation/{article}/{RUN_A}{suffix}", method=method,
+        data=json.dumps(body).encode() if body else None, headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(request, timeout=10).close()
+
+
+def double_delete_flow(page, harness: Harness, article: str) -> None:
+    print("\n[a second click can't delete the next added item]")
+    write_review(harness, article, None)
+    for index, value in enumerate(("s1", "s2", "s3")):
+        send(harness, article, "PUT", {"path": f"crops[{3 + index}]", "override": {"op": "add", "value": value}})
+    three = review_bytes(harness, article)
+    send(harness, article, "DELETE", suffix="/crops[3]")
+    two = review_bytes(harness, article)
+    panel = page.locator("#panel-right")
+    schema = harness.project / "schema" / "extraction.yaml"
+    original = schema.read_text()
+
+    def trial(label: str, delay: int, gap: int, *, drifted: bool) -> None:
+        write_review(harness, article, three)
+        open_review(page, harness.base, article)
+        page.evaluate(f"window.__writeDelay = {delay}")
+        if drifted:
+            button = panel.locator('.row-clear-edit-action[data-path="crops[3]"]')
+        else:
+            panel.locator('.row-edit-action[data-path="crops[3]"]').click(force=True)
+            button = panel.locator('.inline-edit-remove[data-path="crops[3]"]')
+        box = button.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.click(x, y)
+        page.wait_for_timeout(gap)
+        page.mouse.click(x, y)
+        page.wait_for_timeout(delay + 900)
+        sent = page.evaluate("window.__sent")
+        check(f"{label}, server delay {delay} ms, second click after {gap} ms",
+              len(sent) == 1 and sent[0].startswith("DELETE") and review_bytes(harness, article) == two,
+              f"{len(sent)} sent, {[e['value'] for e in harness.curated(article)['added']]}")
+
+    try:
+        for drifted in (False, True):
+            if drifted:
+                schema.write_text(original + "\n# changed\n")
+            for delay, gap in ((0, 0), (0, 150), (200, 0), (200, 80), (200, 150), (200, 300)):
+                trial("one-click delete" if drifted else "delete in the editor", delay, gap, drifted=drifted)
+    finally:
+        schema.write_text(original)
+
+    write_review(harness, article, three)
+    open_review(page, harness.base, article)
+    page.evaluate("window.__writeDelay = 300")
+    panel.locator('.row-edit-action[data-path="crops[3]"]').click(force=True)
+    page.evaluate("""async () => {
+      const path = "crops[3]";
+      const sameButton = document.querySelector(`.inline-edit-remove[data-path="${path}"]`);
+      sameButton.click();
+      sameButton.click();
+      await removeInlineEdit(path);
+      await clearAnnotation("crops[4]");
+      await saveAnnotation("crops[4]", { override: { op: "add", value: "wrong" } });
+    }""")
+    page.wait_for_timeout(700)
+    check("repeated calls on the old button send one request",
+          len(page.evaluate("window.__sent")) == 1 and review_bytes(harness, article) == two,
+          str(page.evaluate("window.__sent")))
+    page.wait_for_timeout(800)
+    check("the list's controls come back", panel.locator('[data-add-item="crops"]').is_enabled()
+          and panel.locator('.field-status[data-path="crops[3]"]').is_enabled())
+
+    write_review(harness, article, three)
+    open_review(page, harness.base, article)
+    page.evaluate("window.__writeDelay = 400")
+    panel.locator('.row-edit-action[data-path="crops[4]"]').click(force=True)
+    page.keyboard.type("s2 edited")
+    page.keyboard.press("Enter")
+    check("saving an added item blocks its list until the server answers",
+          panel.locator('.row-edit-action[data-path="crops[3]"]').is_disabled()
+          and panel.locator('[data-add-item="crops"]').is_disabled()
+          and panel.locator('.field-status[data-path="site_name"]').is_enabled())
+    page.evaluate("clearAnnotation('crops[3]')")
+    page.wait_for_timeout(900)
+    check("so a delete can't overtake it",
+          [e["value"] for e in harness.curated(article)["added"]] == ["s1", "s2 edited", "s3"]
+          and len(page.evaluate("window.__sent")) == 1)
+
+
+def go(page, article: str) -> None:
+    page.evaluate(f"location.hash = '#/doc/{article}'")
+
+
+LIVE_CONTROLS = (
+    "#panel-right .field-status, #panel-right .row-edit-action, #panel-right .section-review-toggle,"
+    " #panel-right [data-add-item], #panel-right [data-add-field]")
+
+
+def loading_flow(page, harness: Harness, first: str, second: str) -> None:
+    print("\n[nothing can be decided while a paper loads]")
+    write_review(harness, first, None)
+    write_review(harness, second, None)
+    send(harness, first, "PUT", {"path": "replicates"})
+    before = {a: review_bytes(harness, a) for a in (first, second)}
+    open_review(page, harness.base, first)
+    page.evaluate("() => { window.__hold = new Promise(done => { window.__release = done; }); }")
+    go(page, second)
+    page.wait_for_timeout(700)
+    page.locator("#view-mode-data").click()
+    page.locator("#view-mode-review").click()
+    controls = page.locator(LIVE_CONTROLS)
+    check("redrawing during the load shows no live controls", controls.count() == 0, str(controls.count()))
+    if controls.count():
+        page.locator('#panel-right .field-status[data-path="site_name"]').click()
+    page.evaluate("saveAnnotation('site_name')")
+    page.evaluate("clearAnnotation('replicates')")
+    page.wait_for_timeout(500)
+    check("no write is sent", page.evaluate("window.__sent") == [], str(page.evaluate("window.__sent")))
+    check("and neither paper's file changes", {a: review_bytes(harness, a) for a in before} == before)
+    page.evaluate("window.__release()")
+    page.wait_for_timeout(700)
+    check("the controls appear once the review arrives", controls.count() > 0
+          and not page.evaluate("state.viewOnly"))
+
+    write_review(harness, first, None)
+    write_review(harness, second, None)
+    open_review(page, harness.base, second)
+    page.evaluate("() => { window.__hold = new Promise(done => { window.__release = done; }); }")
+    go(page, first)
+    page.wait_for_timeout(600)
+    send(harness, first, "PUT", {"path": "site_name"})
+    saved = review_bytes(harness, first)
+    go(page, second)
+    page.wait_for_timeout(600)
+    go(page, first)
+    page.wait_for_timeout(700)
+    check("the later load shows the saved decision", "status-verified" in status_class(page, "site_name"))
+    page.evaluate("window.__release()")
+    page.wait_for_timeout(500)
+    check("a slow earlier load can't overwrite it", "status-verified" in status_class(page, "site_name"),
+          status_class(page, "site_name"))
+    check("and writes nothing", page.evaluate("window.__sent") == [] and review_bytes(harness, first) == saved)
+
+    write_review(harness, first, None)
+    open_review(page, harness.base, first)
+    page.evaluate("window.__writeDelay = 500")
+    page.locator('#panel-right .section-review-toggle[data-path="measurements[0]"]').click()
+    go(page, second)
+    page.wait_for_timeout(2500)
+    sent = page.evaluate("window.__sent")
+    check("a section verify stops when the paper changes",
+          len(sent) == 1 and f"/{first}/" in sent[0] and review_bytes(harness, second) is None, str(sent))
+
+
+def failed_review_flow(page, harness: Harness, article: str) -> None:
+    print("\n[a failed review request leaves the paper view only]")
+    write_review(harness, article, None)
+    send(harness, article, "PUT", {"path": "site_name", "override": {"op": "replace", "value": "Corrected Farm"}})
+    before = review_bytes(harness, article)
+    page.goto("about:blank")
+    page.goto(f"{harness.base}/#/", wait_until="networkidle")
+    page.evaluate("window.__failReview = true")
+    go(page, article)
+    page.wait_for_timeout(1200)
+    banner = page.locator("#review-error-warning")
+    controls = page.locator(LIVE_CONTROLS)
+
+    def is_view_only(label: str) -> None:
+        check(f"{label}: the banner says the review didn't load", banner.is_visible()
+              and "could not be loaded" in banner.inner_text(), banner.inner_text())
+        check(f"{label}: no controls, and no notice naming an unknown base run",
+              controls.count() == 0 and not page.locator("#view-only-notice").is_visible(), str(controls.count()))
+
+    is_view_only("opening a paper")
+    if controls.count():
+        page.locator('#panel-right .field-status[data-path="site_name"]').click()
+    page.evaluate("saveAnnotation('site_name')")
+    page.wait_for_timeout(500)
+    check("no write is sent and the file keeps the correction",
+          page.evaluate("window.__sent") == [] and review_bytes(harness, article) == before)
+
+    open_review(page, harness.base, article)
+    page.evaluate("window.__failReview = true")
+    page.locator('#panel-right .row-clear-edit-action[data-path="site_name"]').click(force=True)
+    page.wait_for_timeout(900)
+    is_view_only("a reload after a save")
+    sent, before = page.evaluate("window.__sent"), review_bytes(harness, article)
+    page.evaluate("saveAnnotation('replicates')")
+    page.evaluate("clearAnnotation('site_name')")
+    page.wait_for_timeout(500)
+    check("and nothing more is sent", len(sent) == 1 and page.evaluate("window.__sent") == sent
+          and review_bytes(harness, article) == before, str(sent))
+    page.evaluate("window.__failReview = false")
+    page.evaluate("loadAnnotations(state.currentId).then(renderExtractionPanel)")
+    page.wait_for_timeout(500)
+    check("a reload that works brings the review back", not banner.is_visible() and controls.count() > 0)
 
 
 def shot(page, name: str) -> None:

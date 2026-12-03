@@ -464,7 +464,7 @@ def test_bib_header_has_provenance_badge_and_edit_affordance() -> None:
     assert "applyBibBlock(id," in html
     assert "articleId === state.currentId" in html
     # The article-change handler discards stale fetch batches too.
-    assert "if (id !== state.currentId) return;" in html
+    assert "if (visit !== state.visit) return;" in html
 
 
 def test_bib_header_title_first_layout_with_corporate_author() -> None:
@@ -487,7 +487,7 @@ def test_verifier_surfaces_a_corrupt_review_file() -> None:
     html = STATIC_HTML.read_text()
 
     assert 'id="review-error-warning"' in html
-    assert "state.reviewError = payload?.review_error || null" in html
+    assert "state.reviewError = payload.review_error || null" in html
     assert "renderReviewErrorBanner" in html
     # Staleness is superseded by run binding and must be gone entirely.
     assert "baseStale" not in html
@@ -514,7 +514,7 @@ def test_annotation_mutations_capture_the_article_id() -> None:
     clear = clear[: clear.index("\n}\n")]
     for handler in (save, clear):
         assert "const id = state.currentId;" in handler
-        assert "id !== state.currentId" in handler
+        assert "visit !== state.visit" in handler
 
 
 def test_verifier_renders_placeholder_for_unextracted_articles() -> None:

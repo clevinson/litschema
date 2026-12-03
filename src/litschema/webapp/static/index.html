@@ -2973,6 +2973,11 @@ const state = {
   // True when the review is based on another run or can't be read.
   viewOnly: false,
   baseRunId: null,
+  // Counts document loads, so late work for an earlier one is dropped.
+  visit: 0,
+  loading: false,
+  // Lists whose added items may be about to change position.
+  busyLists: new Set(),
   leftPane: "rendered",
   rendered: null,
   renderError: null,
@@ -3191,6 +3196,8 @@ async function applyRoute() {
   }
   state.currentId = null;
   state.currentRunId = null;
+  state.visit++;
+  state.viewOnly = true;
   state.overviewHash = window.location.hash || "#/";
   showOverview();
 }
@@ -3788,6 +3795,7 @@ function refreshQueue() {
       // Zero matches: route to the overview so the URL and the screen agree.
       state.currentId = null;
       state.currentRunId = null;
+      state.visit++;
       goToOverview();
       showOverview();
     }
@@ -3951,13 +3959,26 @@ function escapeLeavesDocument(e) {
 // pick, a deep link, and the back button therefore all take one path.
 
 async function loadArticle(id) {
+  const visit = ++state.visit;
   state.currentId = id;
   state.currentRunId = null;
   state.schemaError = null;
   state.sourceDrift = null;
   state.selectedPath = null;
-  state.viewOnly = false;
+  // View only until this document's review arrives.
+  state.loading = true;
+  state.viewOnly = true;
   state.baseRunId = null;
+  state.extraction = null;
+  state.annotations = {};
+  state.reasoning = null;
+  state.reasoningByPath = {};
+  state.grade = null;
+  state.gradeByPath = {};
+  state.reviewError = null;
+  state.reviewLoadError = null;
+  state.busyLists = new Set();
+  renderReviewErrorBanner();
   renderViewOnlyNotice();
   closeEditor();
   state.sectionCollapse = {};
@@ -3985,13 +4006,13 @@ async function loadArticle(id) {
   // moved since — by a re-extraction, or by the schema being edited or fixed
   // while this tab stayed open.
   const listing = await fetchJson("/api/articles").catch(() => null);
+  if (visit !== state.visit) return;
   if (listing && Array.isArray(listing.articles)) {
     mergeArticleSummaries(listing.articles);
-    if (id !== state.currentId) return;
     // Editor metadata is derived from the schema, so a schema that has moved
     // since page load leaves cached controls typed against the old one.
     const fields = await fetchJson("/api/schema/fields").catch(() => null);
-    if (id !== state.currentId) return;
+    if (visit !== state.visit) return;
     if (fields && fields.fields) {
       state.schemaFields = fields.fields;
       state.schemaClasses = fields.classes || {};
@@ -4026,8 +4047,8 @@ async function loadArticle(id) {
       ? fetchJson(`/api/reasoning/${id}${runQuery}`).catch(() => null)
       : Promise.resolve(null),
     hasExtraction
-      ? fetchAnnotations(id).catch(() => ({ annotations: [], review_error: null }))
-      : Promise.resolve({ annotations: [], review_error: null }),
+      ? fetchAnnotations(id)
+      : Promise.resolve(NO_REVIEW),
     fetchJson(`/api/bibliography/${id}`).catch(() => null),
     hasExtraction
       ? fetchJson(`/api/grades/${encodeURIComponent(id)}${runQuery}`).catch(() => null)
@@ -4036,8 +4057,9 @@ async function loadArticle(id) {
   // Staleness guard: the user may have navigated on while these fetches ran.
   // Rendering a stale batch would point the header (and its edit form, and
   // therefore future PUTs) at the wrong article.
-  if (id !== state.currentId) return;
+  if (visit !== state.visit) return;
 
+  state.loading = false;
   state.markdown = mdData ? mdData.markdown : null;
   // The text routes report drift for the run shown. It never blocks review.
   state.sourceDrift = mdData?.source_drift || renderedData.rendered?.source_drift || null;
@@ -4431,6 +4453,7 @@ function renderReviewTable() {
   html += '</div>';
   panel.innerHTML = html;
   wireTableEvents(panel);
+  syncBusyLists();
   if (refocus !== null) {
     const control = editorControl();
     if (control) control.focus();
@@ -6042,7 +6065,7 @@ function confidenceBand(value) {
 }
 
 function openInlineEdit(path) {
-  if (!path || state.viewOnly) return;
+  if (!path || state.viewOnly || listBusy(path)) return;
   closeEditor();
   state.selectedPath = path;
   state.editingPath = path;
@@ -6063,7 +6086,7 @@ function cancelInlineEdit() {
 
 async function saveInlineEdit(path) {
   if (!path) return;
-  const id = state.currentId;
+  const visit = state.visit;
   const adding = state.adding;
   const control = editorControl();
   const draft = control ? control.value : "";
@@ -6076,7 +6099,7 @@ async function saveInlineEdit(path) {
   const op = adding || isAdded(state.annotations[path]) ? "add" : "replace";
   closeEditor();
   const ok = await saveAnnotation(path, { override: { op, value } });
-  if (id !== state.currentId) return;
+  if (visit !== state.visit) return;
   if (ok) focusAddButton(adding);
   else reopenEditor(adding ? null : path, adding, draft);
 }
@@ -6090,13 +6113,13 @@ function reopenEditor(editingPath, adding, draft) {
 }
 
 async function removeInlineEdit(path) {
-  if (!path) return;
-  const id = state.currentId;
+  if (!path || listBusy(path)) return;
+  const visit = state.visit;
   const draft = editorControl()?.value ?? null;
   const added = isAdded(state.annotations[path]);
   closeEditor();
   const ok = added ? await clearAnnotation(path) : await saveAnnotation(path, { override: { op: "remove" } });
-  if (!ok && id === state.currentId) reopenEditor(path, null, draft);
+  if (!ok && visit === state.visit) reopenEditor(path, null, draft);
 }
 
 function updateSourceEvidenceOverlay() {
@@ -7340,13 +7363,16 @@ function annotationsUrl(articleId, suffix = "") {
 }
 
 async function saveAnnotation(path, extra = {}, options = {}) {
-  if (state.viewOnly) return false;
+  if (state.viewOnly || listBusy(path)) return false;
   const id = state.currentId;  // captured now; the user may navigate mid-flight
+  const visit = state.visit;
   const previous = Object.prototype.hasOwnProperty.call(options, "previous")
     ? options.previous
     : state.annotations[path];
   const render = options.render !== false;
   const entry = annotationEntry(path, extra);
+  const shifts = path.endsWith("]") && (extra.override?.op === "add" || isAdded(state.annotations[path]));
+  const release = shifts ? holdList(path) : null;
   setSaveStatus("Saving...", "saving");
   if (render) {
     state.annotations[path] = entry;
@@ -7368,40 +7394,43 @@ async function saveAnnotation(path, extra = {}, options = {}) {
         { status: response.status });
     }
     const saved = await response.json();
-    if (id !== state.currentId) return true;  // saved, but this view moved on
+    if (visit !== state.visit) return true;  // saved, but this view moved on
     if (saved.annotation) state.annotations[path] = saved.annotation;
     else {
       // A container write changes the entries beneath it.
       delete state.annotations[path];
       await loadAnnotations(id);
-      if (id !== state.currentId) return true;
+      if (visit !== state.visit) return true;
     }
     setSaveStatus("Saved", "saved");
     return true;
   } catch (err) {
-    if (id !== state.currentId) return false;
+    if (visit !== state.visit) return false;
     if (previous) state.annotations[path] = previous;
     else delete state.annotations[path];
     if (err.status === 409) await loadAnnotations(id);
-    if (id !== state.currentId) return false;
+    if (visit !== state.visit) return false;
     setSaveStatus(err.message || "Failed to save annotation", "error");
     return false;
   } finally {
-    if (render && id === state.currentId) {
+    if (release) release();
+    if (render && visit === state.visit) {
       renderReviewState();
     }
   }
 }
 
 async function clearAnnotation(path, options = {}) {
-  if (state.viewOnly) return false;
+  if (state.viewOnly || listBusy(path)) return false;
   const id = state.currentId;  // captured now; the user may navigate mid-flight
+  const visit = state.visit;
   // Guard on the controlling entry, not the exact one: a path covered by an
   // ancestor has no entry of its own, and bailing here would make its control
   // look clickable and do nothing. DELETE is a subtree unreview, which is
   // exactly the right request for inherited state.
   if (!controllingAnnotation(path)) return;
   const render = options.render !== false;
+  const release = path.endsWith("]") && isAdded(state.annotations[path]) ? holdList(path) : null;
   setSaveStatus("Clearing...", "saving");
 
   try {
@@ -7413,12 +7442,12 @@ async function clearAnnotation(path, options = {}) {
       throw Object.assign(new Error(detail?.detail || `${response.status} ${response.statusText}`),
         { status: response.status });
     }
-    if (id !== state.currentId) return true;  // cleared, but this view moved on
+    if (visit !== state.visit) return true;  // cleared, but this view moved on
     // Unreview clears the whole subtree and may re-verify siblings, so the
     // server's resulting frontier is authoritative — reload rather than guess.
     state.suppressClearHoverPaths.delete(path);
     await loadAnnotations(id);
-    if (id !== state.currentId) return true;
+    if (visit !== state.visit) return true;
     // Deleting an added value can remove the row that was selected.
     if (state.selectedPath && getValueAtPath(reviewDocument(), state.selectedPath) === undefined) {
       state.selectedPath = null;
@@ -7426,13 +7455,15 @@ async function clearAnnotation(path, options = {}) {
     setSaveStatus("Cleared", "saved");
     return true;
   } catch (err) {
-    if (id !== state.currentId) return false;
+    if (visit !== state.visit) return false;
     if (err.status === 409) await loadAnnotations(id);
-    if (id !== state.currentId) return false;
+    if (visit !== state.visit) return false;
     setSaveStatus(err.message || "Failed to clear annotation", "error");
     return false;
   } finally {
-    if (render && id === state.currentId) {
+    // The next item moves up under the pointer, so wait out a double-click.
+    if (release) setTimeout(release, LIST_SETTLE_MS);
+    if (render && visit === state.visit) {
       renderExtractionPanel();
       updateStats();
       updateSelectedFieldBar(state.selectedPath);
@@ -7510,32 +7541,39 @@ function renderSourceDriftBanner() {
 function renderReviewErrorBanner() {
   const el = $("#review-error-warning");
   if (!el) return;
-  if (!state.reviewError) {
+  if (!state.reviewError && !state.reviewLoadError) {
     el.style.display = "none";
     return;
   }
-  el.textContent =
-    "\u26a0 This article's curated file could not be read, so no review state is " +
-    "shown or editable. Fix or remove it by hand: " + state.reviewError;
+  el.textContent = state.reviewError
+    ? "\u26a0 This article's curated file could not be read, so no review state is " +
+      "shown or editable. Fix or remove it by hand: " + state.reviewError
+    : "\u26a0 This article's review could not be loaded, so no review state is " +
+      "shown or editable. Reload the page to try again: " + state.reviewLoadError;
   el.style.display = "block";
 }
 
+// The payload for an article with no run to review.
+const NO_REVIEW = { annotations: [], review_error: null, view_only: false };
+
+// A failed request comes back as {load_error}, which leaves the page view only.
 function fetchAnnotations(id) {
   const url = annotationsUrl(id);
-  if (!url) return Promise.resolve({ annotations: [], review_error: null });
-  return fetchJson(url);
+  if (!url) return Promise.resolve(NO_REVIEW);
+  return fetchJson(url).catch(err => ({ load_error: String(err?.message || err) }));
 }
 
 function applyAnnotationPayload(payload) {
   // A corrupt curated file is reported explicitly, never as "no reviews".
-  state.reviewError = payload?.review_error || null;
+  state.reviewError = payload.review_error || null;
+  state.reviewLoadError = payload.load_error || null;
   state.annotations = {};
-  for (const ann of (payload?.annotations || [])) {
+  for (const ann of (payload.annotations || [])) {
     state.annotations[ann.path] = ann;
   }
-  state.viewOnly = !!payload?.view_only;
-  state.baseRunId = payload?.base_run_id || null;
-  state.curationUnfit = payload?.unfit || {};
+  state.viewOnly = payload.view_only !== false;
+  state.baseRunId = payload.base_run_id || null;
+  state.curationUnfit = payload.unfit || {};
   renderReviewErrorBanner();
   renderViewOnlyNotice();
   renderSchemaErrorBanner();
@@ -7564,14 +7602,53 @@ function renderCurationWarning() {
   el.querySelector(".mark-tip").textContent = text;
 }
 
+let annotationsToken = 0;
+
 async function loadAnnotations(id) {
-  const payload = await fetchAnnotations(id).catch(() => null);
-  if (id !== state.currentId || !payload) return;
+  if (state.loading || id !== state.currentId) return;
+  const visit = state.visit;
+  const token = ++annotationsToken;
+  const payload = await fetchAnnotations(id);
+  if (visit !== state.visit || token !== annotationsToken) return;
   applyAnnotationPayload(payload);
+  if (payload.load_error) renderExtractionPanel();
+}
+
+// ── Lists whose positions may change ──
+const LIST_SETTLE_MS = 600;
+
+function listBusy(path) {
+  return [...state.busyLists].some(list => pathInScope(path, list) || pathInScope(list, path));
+}
+
+// Writing an added item can renumber its list, so the list is blocked until the
+// write and its reload finish. Returns the function that unblocks it.
+function holdList(path) {
+  const list = path.replace(/\[\d+\]$/, "");
+  const lists = state.busyLists;
+  lists.add(list);
+  syncBusyLists();
+  return () => {
+    lists.delete(list);
+    syncBusyLists();
+  };
+}
+
+function syncBusyLists() {
+  document.querySelectorAll("#panel-right button[data-path], #panel-right [data-add-item]").forEach(btn => {
+    const busy = listBusy(btn.dataset.path ?? btn.dataset.addItem);
+    if (busy && !btn.disabled) {
+      btn.disabled = true;
+      btn.dataset.busy = "1";
+    } else if (!busy && btn.dataset.busy) {
+      btn.disabled = false;
+      delete btn.dataset.busy;
+    }
+  });
 }
 
 async function toggleFieldVerification(path) {
-  if (!path || state.viewOnly) return;
+  if (!path || state.viewOnly || listBusy(path)) return;
   // Act on the entry that actually governs this path. Reading only the exact
   // one made a parent-covered field look verified and then, on click, add a
   // second verification underneath instead of clearing what the user saw.
@@ -7688,7 +7765,9 @@ async function bulkVerifyScope(basePath, source) {
   if (state.viewOnly) return;
   if (source === "list") {
     state.suppressClearHoverSections.add(basePath);
+    const visit = state.visit;
     await saveAnnotation(basePath, {}, { render: false });
+    if (visit !== state.visit) return;
     renderExtractionPanel();
     updateStats();
     return;
@@ -7701,10 +7780,12 @@ async function bulkVerifyScope(basePath, source) {
 async function bulkVerifyPaths(paths, source) {
   if (paths.length === 0) return;
 
+  const visit = state.visit;
   const verifiedPaths = [];
   for (const path of paths) {
     const ok = await saveAnnotation(path, {}, { render: false });
     if (ok) verifiedPaths.push(path);
+    if (visit !== state.visit) return;
     if (state.viewOnly) break;
   }
 
@@ -7720,10 +7801,12 @@ async function bulkVerifyPaths(paths, source) {
 async function clearVerifiedScope(basePath = null) {
   if (state.viewOnly) return;
   const paths = verifiedPathsInScope(basePath);
+  const visit = state.visit;
   let cleared = 0;
   for (const path of paths) {
     const ok = await clearAnnotation(path, { render: false });
     if (ok) cleared++;
+    if (visit !== state.visit) return;
     if (state.viewOnly) break;
   }
   renderExtractionPanel();
@@ -8008,6 +8091,10 @@ function renderExtractionPanel() {
     return;
   }
   syncViewControls();
+  if (state.loading) {
+    $("#panel-right").innerHTML = '<div class="loading">Loading...</div>';
+    return;
+  }
   if (state.viewMode === "data" && state.dataMode === "json") {
     renderJsonView(effectiveExtraction());
   } else if (state.viewMode === "data") {
