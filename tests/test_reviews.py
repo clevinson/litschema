@@ -17,6 +17,7 @@ from litschema.reviews import (
     NotBaseRunError,
     ReviewContractError,
     ReviewCorruptError,
+    StaleItemError,
     backfill_reviewer,
     curated_path,
     decision_entries,
@@ -867,3 +868,97 @@ def test_accepting_a_section_skips_a_filled_null_list(tmp_path) -> None:
     upsert_review(run, "site.places[0]", _add({"code": "C"}), schema=schema)
     upsert_review(run, "site", {}, schema=schema)
     assert list(read_curated(run.article).values) == ["site.note"]
+
+
+# ── naming the added item a caller means ─────────────────────────────────────
+
+RECORD = {"ph": 1, "label": "new"}
+
+
+def _with_added(tmp_path: Path):
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "tags[2]", _add("z"))
+    upsert_review(run, "tags[3]", _add("w"))
+    upsert_review(run, "plots[2]", _add(RECORD))
+    return run
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda r, p, e: upsert_review(r, p, _replace("changed"), expected=e),
+        lambda r, p, e: upsert_review(r, p, _add("changed"), expected=e),
+        lambda r, p, e: upsert_review(r, p, REMOVE, expected=e),
+        lambda r, p, e: unreview_subtree(r, p, expected=e),
+    ],
+    ids=["replace", "add", "remove", "unreview"],
+)
+@pytest.mark.parametrize(
+    ("path", "expected", "ok"),
+    [
+        ("tags[2]", "z", True),
+        ("tags[2]", "w", False),
+        ("tags[2]", None, False),
+        ("tags[4]", "w", False),
+        ("plots[2]", dict(reversed(RECORD.items())), True),
+        ("plots[2]", {"ph": 1}, False),
+        ("plots[3]", RECORD, False),
+    ],
+)
+def test_an_expected_value_must_match_the_added_item(tmp_path, act, path, expected, ok) -> None:
+    run = _with_added(tmp_path)
+    before = curated_path(run.article).read_bytes()
+    if ok:
+        act(run, path, expected)
+        assert curated_path(run.article).read_bytes() != before
+        return
+    with pytest.raises(StaleItemError, match="reload and try again"):
+        act(run, path, expected)
+    assert curated_path(run.article).read_bytes() == before
+
+
+def test_expecting_nothing_lets_a_new_item_in(tmp_path: Path) -> None:
+    run = _with_added(tmp_path)
+    upsert_review(run, "tags[4]", _add("v"), expected=None)
+    assert read_reviews(run)["tags[4]"] == _add("v")
+    before = curated_path(run.article).read_bytes()
+    for taken_or_past_the_end in ("tags[4]", "tags[6]"):
+        with pytest.raises(StaleItemError):
+            upsert_review(run, taken_or_past_the_end, _add("u"), expected=None)
+    assert curated_path(run.article).read_bytes() == before
+
+
+def test_expecting_nothing_lets_the_first_item_of_a_missing_list_in(tmp_path: Path) -> None:
+    run, schema = _schema_run(tmp_path)
+    upsert_review(run, "tags[0]", _add("v"), schema=schema, expected=None)
+    with pytest.raises(StaleItemError):
+        upsert_review(run, "tags[0]", _add("u"), schema=schema, expected=None)
+    assert [e["value"] for e in _stored(run)["added"]] == ["v"]
+
+
+def test_expected_keeps_booleans_apart_from_numbers(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"article_id": "a", "flags": [0]})
+    upsert_review(run, "flags[1]", _add(True))
+    with pytest.raises(StaleItemError):
+        unreview_subtree(run, "flags[1]", expected=1)
+
+
+def test_expected_is_ignored_off_added_items(tmp_path: Path) -> None:
+    run = _with_added(tmp_path)
+    upsert_review(run, "title", {}, expected="other")
+    upsert_review(run, "tags[0]", {}, expected="other")
+    upsert_review(run, "note", _add("n"), expected="other")
+    assert {"title", "tags[0]"} <= set(unreview_subtree(run, "note", expected="other"))
+
+
+def test_omitting_expected_still_changes_whatever_is_there(tmp_path: Path) -> None:
+    run = _with_added(tmp_path)
+    upsert_review(run, "tags[2]", _replace("changed"))
+    assert unreview_subtree(run, "tags[2]")["tags[2]"] == _add("w")
+
+
+def test_the_base_run_is_checked_before_expected(tmp_path: Path) -> None:
+    run = _with_added(tmp_path)
+    publish_test_run(run.article.article_dir, EX, run_id=RUN_B)
+    with pytest.raises(NotBaseRunError):
+        unreview_subtree(run_files(run.article, RUN_B), "tags[2]", expected="w")

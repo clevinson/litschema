@@ -1321,3 +1321,95 @@ def test_schema_fields_list_simple_fields_per_object(tmp_path) -> None:
         "site": ["name"],
         "site.climate": ["rain"],
     }
+
+
+# ── naming the added item a caller means ─────────────────────────────────────
+
+
+def _added_items(tmp_path):
+    """A client, run, and file with added items z and w at tags[2] and tags[3]."""
+    cfg = _project_cfg(tmp_path)
+    schema = cfg.schema_dir / "extraction.yaml"
+    schema.write_text(
+        schema.read_text().replace(
+            "      title: {}\n",
+            "      title: {}\n      tags:\n        multivalued: true\n"
+            "      plots:\n        multivalued: true\n        inlined_as_list: true\n        range: Plot\n",
+        )
+        + "  Plot:\n    attributes:\n      label: {}\n"
+    )
+    _write_manifest(cfg, "a", {"id": "a"})
+    run_id = _write_extraction(cfg, "a", {**_DATA, "tags": ["x", "y"], "plots": [{"label": "p"}]})
+    client = _client(cfg)
+    url = f"/api/curation/a/{run_id}"
+    for path, value in (("tags[2]", "z"), ("tags[3]", "w"), ("plots[1]", {"label": "q"})):
+        res = client.put(url, json={"path": path, "override": {"op": "add", "value": value}})
+        assert res.status_code == 200, res.text
+    return client, url, cfg.article_store_dir / "a" / "curated.json"
+
+
+def _delete(client, url, path, expected):
+    return client.delete(f"{url}/{path}", params={"expected": _json.dumps(expected)})
+
+
+def test_a_moved_added_item_is_not_changed(tmp_path) -> None:
+    client, url, path = _added_items(tmp_path)
+    before = path.read_bytes()
+    edit = {"op": "add", "value": "new"}
+    refused = [
+        client.put(url, json={"path": "tags[2]", "override": edit, "expected": "w"}),
+        client.put(url, json={"path": "tags[2]", "override": edit, "expected": None}),
+        client.put(url, json={"path": "tags[4]", "override": edit, "expected": "w"}),
+        client.put(url, json={"path": "tags[2]", "override": {"op": "remove"}, "expected": "w"}),
+        _delete(client, url, "tags[2]", "w"),
+        _delete(client, url, "tags[4]", "w"),
+        _delete(client, url, "plots[1]", {"label": "other"}),
+    ]
+    for res in refused:
+        assert res.status_code == 409, res.text
+        assert "changed" in res.json()["detail"]
+        assert "reload and try again" in res.json()["detail"]
+    assert path.read_bytes() == before
+
+
+def test_a_matching_expected_value_is_accepted(tmp_path) -> None:
+    client, url, path = _added_items(tmp_path)
+    put = lambda item, value, expected: client.put(  # noqa: E731
+        url, json={"path": item, "override": {"op": "add", "value": value}, "expected": expected}
+    )
+    assert put("tags[4]", "v", None).status_code == 200
+    assert put("tags[2]", "z2", "z").status_code == 200
+    assert _delete(client, url, "tags[3]", "w").status_code == 200
+    assert _delete(client, url, "plots[1]", {"label": "q"}).status_code == 200
+    assert [e["value"] for e in _json.loads(path.read_text())["added"]] == ["z2", "v"]
+
+
+def test_omitted_expected_and_other_paths_behave_as_before(tmp_path) -> None:
+    client, url, path = _added_items(tmp_path)
+    assert client.put(url, json={"path": "title", "expected": "other"}).status_code == 200
+    assert _delete(client, url, "title", "other").status_code == 200
+    assert client.delete(f"{url}/tags[2]").status_code == 200
+    assert [e["value"] for e in _json.loads(path.read_text())["added"]] == ["w", {"label": "q"}]
+
+
+@pytest.mark.parametrize("bad", ["{not json", "", "z"])
+def test_expected_that_is_not_json_is_a_400(tmp_path, bad) -> None:
+    client, url, path = _added_items(tmp_path)
+    before = path.read_bytes()
+    res = client.delete(f"{url}/tags[2]", params={"expected": bad})
+    assert res.status_code == 400
+    assert "expected" in res.json()["detail"]
+    assert path.read_bytes() == before
+
+
+def test_the_moved_item_refusal_comes_after_the_base_run_and_before_drift(tmp_path) -> None:
+    client, url, path = _added_items(tmp_path)
+    cfg = webapp.app.dependency_overrides[webapp.get_config]()
+    other = _write_extraction(cfg, "a", {**_DATA, "tags": ["x", "y"]})
+    schema = cfg.schema_dir / "extraction.yaml"
+    schema.write_text(schema.read_text() + "\n# changed\n")
+    body = {"path": "tags[2]", "override": {"op": "add", "value": "n"}, "expected": "w"}
+    assert "based on run" in client.put(f"/api/curation/a/{other}", json=body).json()["detail"]
+    assert "reload and try again" in client.put(url, json=body).json()["detail"]
+    off_base = _delete(client, f"/api/curation/a/{other}", "tags[2]", "w")
+    assert "based on run" in off_base.json()["detail"]

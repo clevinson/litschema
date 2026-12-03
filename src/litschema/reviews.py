@@ -49,6 +49,14 @@ class NotBaseRunError(ReviewContractError):
     """The paper's review is based on a different run."""
 
 
+#: No expected value was given.
+UNSET: object = object()
+
+
+class StaleItemError(ReviewContractError):
+    """The added item the caller means is no longer at that position."""
+
+
 # ── reading ──────────────────────────────────────────────────────────────────
 
 
@@ -211,6 +219,36 @@ def effective_state(path: str, fields: dict[str, dict]) -> str:
 # ── writing ──────────────────────────────────────────────────────────────────
 
 
+def _check_expected(review: _Review, parts: Parts, expected) -> None:
+    """Refuse a caller whose idea of the added item at ``parts`` is out of date.
+
+    ``None`` means the caller expects no added item there.
+    """
+    if expected is UNSET or not isinstance(parts[-1], int):
+        return
+    if path_resolves(review.data, format_path(parts)):
+        return
+    added = review.added_paths()
+    if parts in added:
+        stored = review.curated.added[added.index(parts)]["value"]
+        stale = expected is None or not _same(stored, expected)
+    else:
+        size = len(parts) - 1
+        indexes = [p[-1] for p in added if p[:size] == parts[:size] and len(p) == len(parts)]
+        items = review.base_items(format_path(parts[:size]))
+        end = max(indexes, default=len(items) - 1 if isinstance(items, list) else -1) + 1
+        stale = expected is not None or parts[-1] > end
+    if stale:
+        raise StaleItemError(
+            f"{format_path(parts[:-1])} has changed since this page was loaded; reload and try again"
+        )
+
+
+def require_expected(run: RunFiles, path: str, expected) -> None:
+    """Raise StaleItemError when the added item at ``path`` isn't ``expected``."""
+    _check_expected(_load_for_write(run), parse_path(canonical_review_path(path)), expected)
+
+
 def _validate_entry_shape(key: str, entry: dict) -> None:
     unknown = set(entry) - {"override", "reviewer"}
     if unknown:
@@ -266,17 +304,24 @@ def _save(run: RunFiles, review: _Review) -> dict[str, dict]:
 
 
 def upsert_review(
-    run: RunFiles, path: str, entry: dict, *, schema: object | None = None
+    run: RunFiles,
+    path: str,
+    entry: dict,
+    *,
+    schema: object | None = None,
+    expected: object = UNSET,
 ) -> dict[str, dict]:
     """Record one decision made against ``run`` and return its fields map.
 
     No override accepts the run's value; on a container it accepts every leaf
-    beneath that has no decision yet.
+    beneath that has no decision yet. ``expected`` is the value the caller
+    thinks an added item at ``path`` has, or None for a position with no item.
     """
     key = canonical_review_path(path)
     parts = parse_path(key)
     review = _load_for_write(run)
     curated = review.curated
+    _check_expected(review, parts, expected)
     _validate_entry_shape(key, entry)
     override = entry.get("override")
     op = override["op"] if override else None
@@ -446,10 +491,16 @@ def _require_missing_list(review: _Review, parts: Parts, schema) -> None:
         raise ReviewContractError(f"{path} is not a list in the schema")
 
 
-def unreview_subtree(run: RunFiles, path: str) -> dict[str, dict]:
-    """Delete every decision at and below ``path``."""
+def unreview_subtree(
+    run: RunFiles, path: str, *, expected: object = UNSET
+) -> dict[str, dict]:
+    """Delete every decision at and below ``path``.
+
+    ``expected`` works as in :func:`upsert_review`.
+    """
     parts = parse_path(canonical_review_path(path))
     review = _load_for_write(run)
+    _check_expected(review, parts, expected)
     review.require_separate(parts)
     review.drop_beneath(parts)
     return _save(run, review)
@@ -616,6 +667,8 @@ __all__ = [
     "NotBaseRunError",
     "ReviewContractError",
     "ReviewCorruptError",
+    "StaleItemError",
+    "UNSET",
     "backfill_reviewer",
     "controlling_entry",
     "curated_path",
@@ -625,6 +678,7 @@ __all__ = [
     "read_curated",
     "read_reviews",
     "require_base_run",
+    "require_expected",
     "review_progress",
     "unfit_entries",
     "unreview_subtree",

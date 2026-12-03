@@ -39,13 +39,16 @@ from ..grading import FLAG_BANDS, GradeCorruptError, band_counts, current_grade,
 from ..ingest.openalex_harvest import RegistryUnavailableError, sync_article
 from ..review_paths import InvalidReviewPathError, canonical_review_path
 from ..reviews import (
+    UNSET,
     NotBaseRunError,
     ReviewContractError,
     ReviewCorruptError,
+    StaleItemError,
     decision_entries,
     effective_state,
     read_reviews,
     require_base_run,
+    require_expected,
     review_progress,
     unfit_entries,
     unreview_subtree,
@@ -1053,7 +1056,7 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
     # like `override_value` otherwise fell through to an entry with no override
     # at all — recording "the extractor got this right" for a value the caller
     # was trying to correct. Silence is the worst possible answer here.
-    unknown = sorted(set(body) - {"path", "override", "reviewer"})
+    unknown = sorted(set(body) - {"path", "override", "reviewer", "expected"})
     if unknown:
         raise HTTPException(400, f"unknown fields: {', '.join(unknown)}")
 
@@ -1084,11 +1087,16 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
             f"(set {REQUIRE_REVIEWER_KEY}: false in litschema.yaml to change that)",
         )
 
-    # Checked first so schema drift can't hide the base-run refusal.
+    # The value the caller thinks an added item at this path has; null for none.
+    expected = body.get("expected", UNSET)
+    # Checked first so schema drift can't hide these refusals.
     try:
         require_base_run(run)
-    except (NotBaseRunError, ReviewCorruptError) as exc:
+        require_expected(run, field_path, expected)
+    except (NotBaseRunError, ReviewCorruptError, StaleItemError) as exc:
         raise HTTPException(409, str(exc)) from exc
+    except (InvalidReviewPathError, ReviewContractError) as exc:
+        raise HTTPException(400, str(exc)) from exc
 
     # Any override is judged against the schema: a value by its slot type, a
     # removal by whether that slot is an identifier. Neither is safe once the
@@ -1110,9 +1118,9 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
             )
 
     try:
-        fields = upsert_review(run, field_path, entry, schema=schema)
+        fields = upsert_review(run, field_path, entry, schema=schema, expected=expected)
         key = canonical_review_path(field_path)
-    except (NotBaseRunError, ReviewCorruptError) as exc:
+    except (NotBaseRunError, ReviewCorruptError, StaleItemError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except (InvalidReviewPathError, ReviewContractError) as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -1128,14 +1136,22 @@ async def delete_annotation(
     run_id: str,
     field_path: str,
     cfg: CfgDep,
+    expected: str | None = None,
 ):
-    """Unreview the whole subtree at ``field_path``."""
+    """Unreview the whole subtree at ``field_path``.
+
+    ``expected`` is JSON: the value the caller thinks an added item there has.
+    """
     run = _require_run(cfg, article_id, run_id)
     if not field_path.strip("."):
         raise HTTPException(400, "field path is required")
     try:
-        unreview_subtree(run, field_path)
-    except (NotBaseRunError, ReviewCorruptError) as exc:
+        value = UNSET if expected is None else json.loads(expected)
+    except ValueError as exc:
+        raise HTTPException(400, "expected must be JSON") from exc
+    try:
+        unreview_subtree(run, field_path, expected=value)
+    except (NotBaseRunError, ReviewCorruptError, StaleItemError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except (InvalidReviewPathError, ReviewContractError) as exc:
         raise HTTPException(400, str(exc)) from exc

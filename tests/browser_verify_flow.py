@@ -904,6 +904,8 @@ def run_flow(harness: Harness) -> None:
             double_delete_flow(guarded, harness, harness.values_article)
             loading_flow(guarded, harness, harness.values_article, harness.stale_article)
             failed_review_flow(guarded, harness, harness.values_article)
+            overlapping_reload_flow(guarded, harness, harness.values_article)
+            two_tabs_flow(browser, harness, harness.values_article)
 
         print("\n[console]")
         real = [e for e in page_errors if "favicon" not in e.lower()]
@@ -1207,6 +1209,7 @@ SHOTS: Path | None = None
 # list the writes the page sent.
 FETCH_CONTROL = """
 window.__sent = []; window.__writeDelay = 0; window.__failReview = false; window.__hold = null;
+window.__readDelay = 0;
 const realFetch = window.fetch;
 window.fetch = async (url, options = {}) => {
   const method = options.method || "GET";
@@ -1218,6 +1221,9 @@ window.fetch = async (url, options = {}) => {
     return new Response("{}", { status: 500 });
   }
   const response = await realFetch(url, options);
+  if (method === "GET" && review && window.__readDelay) {
+    await new Promise(done => setTimeout(done, window.__readDelay));
+  }
   if (method === "GET" && review && window.__hold) {
     const gate = window.__hold;
     window.__hold = null;
@@ -1770,6 +1776,133 @@ def broken_review_flow(page, harness: Harness, article: str) -> None:
     check("and takes a first item", panel.locator('tr[data-path="crops[0]"]').count() == 1
           and [e["value"] for e in harness.curated(article)["added"] if e["list"] == "crops"] == ["rye"],
           json.dumps(harness.curated(article).get("added")))
+
+
+def add_three(harness: Harness, article: str) -> bytes | None:
+    write_review(harness, article, None)
+    for index, value in enumerate(("s1", "s2", "s3")):
+        send(harness, article, "PUT", {"path": f"crops[{3 + index}]", "override": {"op": "add", "value": value}})
+    return review_bytes(harness, article)
+
+
+def overlapping_reload_flow(page, harness: Harness, article: str) -> None:
+    print("\n[a list stays blocked until the newest reload is on screen]")
+    panel = page.locator("#panel-right")
+    for label, fail in (("slow reload", False), ("failed reload", True)):
+        add_three(harness, article)
+        send(harness, article, "PUT", {"path": "replicates"})
+        open_review(page, harness.base, article)
+        page.evaluate("window.__readDelay = 1000")
+        panel.locator('.row-edit-action[data-path="crops[3]"]').click(force=True)
+        panel.locator('.inline-edit-remove[data-path="crops[3]"]').click()
+        page.wait_for_timeout(900)
+        if fail:
+            page.evaluate("window.__readDelay = 0; window.__failReview = true")
+        page.evaluate("() => { clearAnnotation('replicates'); }")
+        page.wait_for_timeout(850)
+        after = review_bytes(harness, article)
+        if fail:
+            page.wait_for_timeout(1200)
+            check(f"{label}: no stale rows or controls are left", page.evaluate("state.viewOnly")
+                  and panel.locator('tr[data-path="crops[3]"]').count() == 0
+                  and page.locator(LIVE_CONTROLS).count() == 0)
+        else:
+            check(f"{label}: the list is still blocked", page.evaluate("listBusy('crops[3]')")
+                  and panel.locator('.field-status[data-path="crops[3]"]').is_disabled())
+        page.evaluate("() => { clearAnnotation('crops[3]'); }")
+        page.wait_for_timeout(300)
+        sent = page.evaluate("window.__sent")
+        check(f"{label}: a second clear is not sent", len(sent) == 2
+              and review_bytes(harness, article) == after, str(sent))
+        if not fail:
+            page.wait_for_timeout(2000)
+            check(f"{label}: it unblocks on the current positions",
+                  panel.locator('.field-status[data-path="crops[3]"]').is_enabled()
+                  and "s2" in panel.locator('tr[data-path="crops[3]"]').inner_text()
+                  and panel.locator('tr[data-path="crops[5]"]').count() == 0)
+
+
+def two_tabs_flow(browser, harness: Harness, article: str) -> None:
+    print("\n[a stale tab can't change an added item that moved]")
+    three = add_three(harness, article)
+    write_review(harness, article, three)
+
+    def stale_tab(change):
+        """Opens the article with s1, s2, s3 in one tab, then changes it in another."""
+        write_review(harness, article, three)
+        page, other = guarded_page(browser), guarded_page(browser)
+        open_review(page, harness.base, article)
+        open_review(other, harness.base, article)
+        change(other)
+        other.wait_for_timeout(900)
+        other.close()
+        return page, page.locator("#panel-right"), review_bytes(harness, article)
+
+    def delete_first(other) -> None:
+        other.locator('#panel-right .row-edit-action[data-path="crops[3]"]').click(force=True)
+        other.locator('#panel-right .inline-edit-remove[data-path="crops[3]"]').click()
+
+    def refused(page, label: str, before: bytes | None) -> None:
+        page.wait_for_timeout(900)
+        text = page.locator("#save-status").inner_text()
+        check(f"{label} is refused with a message", "reload and try again" in text, text)
+        check(f"{label} leaves the file alone", review_bytes(harness, article) == before
+              and len(page.evaluate("window.__sent")) == 1)
+
+    page, panel, before = stale_tab(delete_first)
+    panel.locator('.row-edit-action[data-path="crops[4]"]').click(force=True)
+    panel.locator('.inline-edit-remove[data-path="crops[4]"]').click()
+    refused(page, "a delete", before)
+    check("and the rows are reloaded", "s2" in panel.locator('tr[data-path="crops[3]"]').inner_text()
+          or panel.locator('.inline-edit-form[data-path="crops[3]"]').count() == 1)
+    page.close()
+
+    page, panel, before = stale_tab(delete_first)
+    panel.locator('.row-edit-action[data-path="crops[4]"]').click(force=True)
+    page.keyboard.type("s2 edited")
+    page.keyboard.press("Enter")
+    refused(page, "an edit", before)
+    control = panel.locator('.inline-edit-input[data-path="crops[3]"]')
+    check("the typed text follows its item to the new position",
+          control.count() == 1 and control.input_value() == "s2 edited")
+    if control.count():
+        control.press("Enter")
+        page.wait_for_timeout(800)
+    check("and saving again changes that item",
+          [e["value"] for e in harness.curated(article)["added"]] == ["s2 edited", "s3"])
+    page.close()
+
+    page, panel, before = stale_tab(delete_first)
+    panel.locator('.row-edit-action[data-path="crops[3]"]').click(force=True)
+    page.keyboard.type("s1 edited")
+    page.keyboard.press("Enter")
+    refused(page, "an edit of a deleted item", before)
+    check("its typed text moves to a new item", add_editor(page).count() == 1
+          and add_editor(page).input_value() == "s1 edited")
+    page.close()
+
+    page, panel, before = stale_tab(lambda other: add_item(other, "crops", "theirs"))
+    add_item(page, "crops", "mine")
+    refused(page, "an add onto a taken position", before)
+    check("the typed text stays, at the next free position", add_editor(page).count() == 1
+          and add_editor(page).input_value() == "mine"
+          and add_editor(page).get_attribute("data-path") == "crops[7]")
+    page.close()
+
+    page, panel, before = stale_tab(delete_first)
+    add_item(page, "crops", "late")
+    refused(page, "an add past the end", before)
+    check("that text stays too", add_editor(page).count() == 1 and add_editor(page).input_value() == "late")
+    page.close()
+
+    page, panel, before = stale_tab(delete_first)
+    panel.locator('.row-edit-action[data-path="crops[4]"]').click(force=True)
+    page.keyboard.type("held open")
+    page.evaluate("loadAnnotations(state.currentId).then(() => renderExtractionPanel())")
+    page.wait_for_timeout(500)
+    panel.locator(".inline-edit-input").press("Enter")
+    refused(page, "an edit opened before a reload", before)
+    page.close()
 
 
 def main() -> int:

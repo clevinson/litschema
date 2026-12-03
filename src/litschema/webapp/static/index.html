@@ -2984,6 +2984,8 @@ const state = {
   annotations: {},  // path -> {path, state, override?, reviewer?}
   selectedPath: null,
   editingPath: null,
+  // The added item's value when its editor opened; undefined for other values.
+  editingExpected: undefined,
   // The open Add control: {kind: "item", list}, {kind: "choose", base} or
   // {kind: "field", base, name}.
   adding: null,
@@ -4591,6 +4593,7 @@ function editorControl() {
 
 function closeEditor() {
   state.editingPath = null;
+  state.editingExpected = undefined;
   state.adding = null;
   state.draft = null;
 }
@@ -6069,6 +6072,7 @@ function openInlineEdit(path) {
   closeEditor();
   state.selectedPath = path;
   state.editingPath = path;
+  state.editingExpected = expectedValue(path);
   state.selectedSourceIndex = 0;
   renderExtractionPanel();
   updateSourceEvidenceOverlay();
@@ -6097,17 +6101,35 @@ async function saveInlineEdit(path) {
   }
   // An added value stays an add when it is edited.
   const op = adding || isAdded(state.annotations[path]) ? "add" : "replace";
+  const expected = adding ? (path.endsWith("]") ? null : undefined) : state.editingExpected;
   closeEditor();
-  const ok = await saveAnnotation(path, { override: { op, value } });
+  const ok = await saveAnnotation(path, { override: { op, value } }, { expected });
   if (visit !== state.visit) return;
   if (ok) focusAddButton(adding);
-  else reopenEditor(adding ? null : path, adding, draft);
+  else if (adding) reopenEditor(null, adding, draft);
+  else reopenEditor(path, null, draft, expected);
 }
 
-// Reopens a refused edit with its text, unless another editor is open.
-function reopenEditor(editingPath, adding, draft) {
+// What the page thinks an added list item holds; undefined for other paths.
+function expectedValue(path) {
+  const ann = state.annotations[path];
+  return path.endsWith("]") && isAdded(ann) ? ann.override.value : undefined;
+}
+
+// Reopens a refused edit with its text, unless another editor is open. An added
+// item that moved is followed; the text of one that is gone becomes a new item.
+function reopenEditor(editingPath, adding, draft, expected) {
   if (editorOpen()) return;
-  Object.assign(state, { editingPath, adding, draft });
+  if (expected !== undefined && !state.viewOnly && expectedValue(editingPath) !== expected) {
+    const list = editingPath.replace(/\[\d+\]$/, "");
+    editingPath = Object.keys(state.annotations).find(path =>
+      path.replace(/\[\d+\]$/, "") === list && expectedValue(path) === expected) || null;
+    if (!editingPath) {
+      adding = { kind: "item", list };
+      expected = undefined;
+    }
+  }
+  Object.assign(state, { editingPath, adding, draft, editingExpected: expected });
   renderExtractionPanel();
   focusEditor();
 }
@@ -6117,9 +6139,13 @@ async function removeInlineEdit(path) {
   const visit = state.visit;
   const draft = editorControl()?.value ?? null;
   const added = isAdded(state.annotations[path]);
+  const expected = state.editingExpected;
   closeEditor();
-  const ok = added ? await clearAnnotation(path) : await saveAnnotation(path, { override: { op: "remove" } });
-  if (!ok && visit === state.visit) reopenEditor(path, null, draft);
+  const ok = added ? await clearAnnotation(path, { expected }) : await saveAnnotation(path, { override: { op: "remove" } });
+  if (ok || visit !== state.visit) return;
+  // A refused delete has no text to keep.
+  if (added && !state.viewOnly && expectedValue(path) !== expected) return;
+  reopenEditor(path, null, draft, expected);
 }
 
 function updateSourceEvidenceOverlay() {
@@ -7371,6 +7397,7 @@ async function saveAnnotation(path, extra = {}, options = {}) {
     : state.annotations[path];
   const render = options.render !== false;
   const entry = annotationEntry(path, extra);
+  const expected = "expected" in options ? options.expected : expectedValue(path);
   const shifts = path.endsWith("]") && (extra.override?.op === "add" || isAdded(state.annotations[path]));
   const release = shifts ? holdList(path) : null;
   setSaveStatus("Saving...", "saving");
@@ -7385,7 +7412,7 @@ async function saveAnnotation(path, extra = {}, options = {}) {
     const response = await fetch(url, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(entry),
+      body: JSON.stringify(expected === undefined ? entry : { ...entry, expected }),
     });
     if (!response.ok) {
       // The server states the contract violation; show it rather than a code.
@@ -7434,7 +7461,9 @@ async function clearAnnotation(path, options = {}) {
   setSaveStatus("Clearing...", "saving");
 
   try {
-    const url = annotationsUrl(id, `/${path}`);
+    const expected = "expected" in options ? options.expected : expectedValue(path);
+    const query = expected === undefined ? "" : `?expected=${encodeURIComponent(JSON.stringify(expected))}`;
+    const url = annotationsUrl(id, `/${path}${query}`);
     if (!url) throw new Error("this article has no active run to review");
     const response = await fetch(url, { method: "DELETE" });
     if (!response.ok) {
@@ -7602,16 +7631,24 @@ function renderCurationWarning() {
   el.querySelector(".mark-tip").textContent = text;
 }
 
-let annotationsToken = 0;
+let newestReload = null;
 
-async function loadAnnotations(id) {
-  if (state.loading || id !== state.currentId) return;
+// Returns once the newest reload is applied, even if a later call started it.
+function loadAnnotations(id) {
+  if (state.loading || id !== state.currentId) return Promise.resolve();
   const visit = state.visit;
-  const token = ++annotationsToken;
-  const payload = await fetchAnnotations(id);
-  if (visit !== state.visit || token !== annotationsToken) return;
-  applyAnnotationPayload(payload);
-  if (payload.load_error) renderExtractionPanel();
+  const reload = (async () => {
+    const payload = await fetchAnnotations(id);
+    if (visit !== state.visit) return;
+    if (newestReload !== reload) {
+      await newestReload;
+      return;
+    }
+    applyAnnotationPayload(payload);
+    if (payload.load_error) renderExtractionPanel();
+  })();
+  newestReload = reload;
+  return reload;
 }
 
 // ── Lists whose positions may change ──
