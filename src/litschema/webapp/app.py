@@ -39,7 +39,6 @@ from ..review_paths import InvalidReviewPathError, canonical_review_path
 from ..reviews import (
     ReviewContractError,
     ReviewCorruptError,
-    effective_extraction,
     effective_state,
     read_reviews,
     review_progress,
@@ -270,20 +269,18 @@ def _grade_summary(run) -> tuple[dict | None, str | None]:
 
 
 def _count_unattributed(cfg: LitSchemaConfig) -> int:
-    """Review entries carrying no reviewer, across every published run."""
+    """Review decisions carrying no reviewer, across every article."""
     from ..articles import iter_metadata_paths
-    from ..reviews import ReviewCorruptError, read_reviews
-    from ..runs import iter_run_ids, run_files
+    from ..reviews import ReviewCorruptError, decision_entries, read_curated
 
     total = 0
     for metadata_path in iter_metadata_paths(cfg):
         files = article_files(cfg, metadata_path.parent.name)
-        for run_id in iter_run_ids(files):
-            try:
-                fields = read_reviews(run_files(files, run_id))
-            except ReviewCorruptError:
-                continue
-            total += sum(1 for entry in fields.values() if not entry.get("reviewer"))
+        try:
+            entries = decision_entries(read_curated(files))
+        except ReviewCorruptError:
+            continue
+        total += sum(1 for entry in entries if not entry.get("reviewer"))
     return total
 
 
@@ -394,34 +391,19 @@ def _schema_blocker(files: ArticleFiles, run) -> str | None:
 
 
 def _identifier_paths(files: ArticleFiles, run) -> set[str]:
-    """`identifier: true` leaves, which are identity rather than review work.
+    """The root record's identifier, which is the article's ID and not review
+    work. Every other identifier is reviewed like any value.
 
-    Falls back to excluding nothing when the schema cannot be resolved — an
-    inflated denominator is a better failure than a crash on every listing.
+    Excludes nothing when the schema cannot be resolved.
     """
-    from ..schema_resolution import identifier_leaf_paths, resolve_extraction_schema
+    from ..schema_resolution import root_identifier_path
 
     try:
         resolved = resolve_extraction_schema(files.cfg)
-        data = json.loads(run.extraction.read_text())
     except Exception:
         return set()
-    try:
-        excluded = identifier_leaf_paths(resolved.view, resolved.root_class, data)
-    except Exception:
-        return set()
-    # Added objects contribute their own leaves to the denominator, so their
-    # identifier slots have to be excluded too — derived from the raw
-    # extraction alone, an added measurement's id counted as review work and
-    # then as overridden, which the verifier contract excludes.
-    try:
-        from ..reviews import read_reviews
-
-        effective = effective_extraction(run, read_reviews(run))
-        excluded |= identifier_leaf_paths(resolved.view, resolved.root_class, effective)
-    except Exception:
-        pass
-    return excluded
+    path = root_identifier_path(resolved.view, resolved.root_class)
+    return {path} if path else set()
 
 
 def _article_progress(files: ArticleFiles, run) -> dict:
@@ -965,13 +947,12 @@ async def put_settings(request: Request, cfg: CfgDep):
 async def backfill_reviewer(request: Request, cfg: CfgDep):
     """Attribute previously anonymous reviews to a reviewer.
 
-    Only entries with no reviewer are touched; an entry already attributed to
-    someone is never reassigned. Corrupt review files are skipped rather than
-    rewritten.
+    Only entries with no reviewer are touched. Corrupt curated files are
+    skipped, not rewritten.
     """
     from ..articles import iter_metadata_paths
-    from ..reviews import ReviewCorruptError, read_reviews, write_reviews
-    from ..runs import iter_run_ids, run_files
+    from ..reviews import ReviewCorruptError
+    from ..reviews import backfill_reviewer as backfill_article
 
     body = await request.json()
     reviewer = str((body or {}).get("reviewer") or "").strip()
@@ -983,37 +964,31 @@ async def backfill_reviewer(request: Request, cfg: CfgDep):
     skipped_corrupt = 0
     for metadata_path in iter_metadata_paths(cfg):
         files = article_files(cfg, metadata_path.parent.name)
-        for run_id in iter_run_ids(files):
-            run = run_files(files, run_id)
-            try:
-                fields = read_reviews(run)
-            except ReviewCorruptError:
-                skipped_corrupt += 1
-                continue
-            changed = False
-            for entry in fields.values():
-                if not entry.get("reviewer"):
-                    entry["reviewer"] = reviewer
-                    changed = True
-                    updated += 1
-            if changed:
-                write_reviews(run, fields)
+        try:
+            updated += backfill_article(files, reviewer)
+        except ReviewCorruptError:
+            skipped_corrupt += 1
     return {"updated": updated, "skipped_corrupt": skipped_corrupt, "reviewer": reviewer}
 
 
-@app.get("/api/annotations/{article_id}/{run_id}")
+@app.get("/api/curation/{article_id}/{run_id}")
 async def get_annotations(article_id: str, run_id: str, cfg: CfgDep):
-    """Stored review entries and effective state for one explicit run.
+    """The curated decisions as they apply to one explicit run.
 
-    Every review read and write names its run, so switching the active run can
-    never silently retarget an edit begun against a different extraction.
+    ``unlinked`` lists approved list elements from other runs that this run
+    has no link to. ``unfit`` maps curated entries that no longer fit the
+    schema to the reason.
     """
+    from ..reviews import read_curated, unfit_entries, unlinked_elements
+
     run = _require_run(cfg, article_id, run_id)
     try:
         fields = read_reviews(run)
+        unlinked = unlinked_elements(run)
+        schema = _resolved_schema(cfg)
+        unfit = unfit_entries(read_curated(run.article), schema) if schema else {}
     except ReviewCorruptError as exc:
-        # Explicit, never a silent empty: the caller must be able to tell
-        # "no reviews" apart from "reviews unreadable".
+        # Never a silent empty: "no reviews" and "reviews unreadable" differ.
         return {
             "article_id": article_id,
             "run_id": run_id,
@@ -1024,11 +999,13 @@ async def get_annotations(article_id: str, run_id: str, cfg: CfgDep):
         "article_id": article_id,
         "run_id": run_id,
         "annotations": [_annotation(path, entry) for path, entry in sorted(fields.items())],
+        "unlinked": unlinked,
+        "unfit": unfit,
         "review_error": None,
     }
 
 
-@app.put("/api/annotations/{article_id}/{run_id}")
+@app.put("/api/curation/{article_id}/{run_id}")
 async def put_annotation(article_id: str, run_id: str, request: Request, cfg: CfgDep):
     """Upsert one path. No override means verify; an override replaces/removes/adds."""
     run = _require_run(cfg, article_id, run_id)
@@ -1107,7 +1084,7 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
     }
 
 
-@app.delete("/api/annotations/{article_id}/{run_id}/{field_path:path}")
+@app.delete("/api/curation/{article_id}/{run_id}/{field_path:path}")
 async def delete_annotation(
     article_id: str,
     run_id: str,

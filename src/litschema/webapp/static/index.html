@@ -604,14 +604,14 @@
   }
 
   /* A mark, not a banner: the run is readable and its review still counts. */
-  #source-drift-warning {
+  .title-mark {
     position: relative;
     color: var(--amber, #d29922);
     font-size: 14px;
     line-height: 1;
   }
 
-  #source-drift-warning .mark-tip {
+  .title-mark .mark-tip {
     display: none;
     position: absolute;
     top: calc(100% + 6px);
@@ -630,8 +630,8 @@
     line-height: 1.45;
   }
 
-  #source-drift-warning:hover .mark-tip,
-  #source-drift-warning:focus .mark-tip { display: block; }
+  .title-mark:hover .mark-tip,
+  .title-mark:focus .mark-tip { display: block; }
 
   .review-actions {
     display: inline-flex;
@@ -753,6 +753,13 @@
   .save-status[data-status="saving"] { color: var(--text-dim); }
   .save-status[data-status="saved"] { color: var(--green, #3fb950); }
   .save-status[data-status="error"] { color: var(--red, #f85149); font-weight: 500; }
+  .flag-jump {
+    font: inherit; font-size: 11px; font-family: var(--font-sans);
+    color: var(--accent); background: none; cursor: pointer;
+    border: 1px solid var(--accent); border-radius: 10px; padding: 1px 8px;
+    white-space: nowrap;
+  }
+  .flag-jump:hover, .flag-jump:focus-visible { background: var(--accent); color: var(--bg-raised); }
   .run-chip {
     font-size: 11px; font-family: ui-monospace, monospace; color: var(--text-dim);
     border: 1px solid var(--border); border-radius: 10px; padding: 1px 7px;
@@ -2813,10 +2820,12 @@
         <div class="review-title-group">
           <div class="review-title-row">
             <h3 id="extraction-panel-title">Extraction Review</h3>
-            <span id="source-drift-warning" tabindex="0" hidden>&#9888;<span class="mark-tip" role="tooltip"></span></span>
+            <span id="source-drift-warning" class="title-mark" tabindex="0" hidden>&#9888;<span class="mark-tip" role="tooltip"></span></span>
+            <span id="curation-warning" class="title-mark" tabindex="0" hidden>&#9888;<span class="mark-tip" role="tooltip"></span></span>
           </div>
           <div class="review-progress-row">
             <span class="review-progress" id="review-progress" aria-live="polite"></span>
+            <button class="flag-jump" id="flag-jump" type="button" hidden></button>
             <span class="confidence-chip" id="confidence-chip" style="display:none"></span>
             <span class="reasoning-note" id="reasoning-note" style="display:none" tabindex="0"
                   role="button" aria-label="Why the extractor rated it this way">
@@ -3328,6 +3337,7 @@ async function init() {
   $("#btn-next").addEventListener("click", () => navigateArticle(1));
   $("#btn-prev-unreviewed").addEventListener("click", () => selectAdjacentReviewPath(-1));
   $("#btn-next-unreviewed").addEventListener("click", () => selectAdjacentReviewPath(1));
+  $("#flag-jump").addEventListener("click", selectNextFlaggedPath);
   document.querySelectorAll(".view-mode-btn[data-view-mode]").forEach(btn => {
     btn.addEventListener("click", () => setViewMode(btn.dataset.viewMode));
   });
@@ -6924,6 +6934,14 @@ function updateReviewWorkspace() {
     progress.innerHTML = `<strong>${counts.reviewed}/${counts.total}</strong> fields audited`;
   }
 
+  const flagJump = $("#flag-jump");
+  if (flagJump) {
+    const flagged = flaggedReviewPaths().length;
+    flagJump.hidden = flagged === 0;
+    flagJump.textContent = `${flagged} flagged`;
+    flagJump.title = "Jump to the next unreviewed field the grader flagged";
+  }
+
   const prevUnreviewedBtn = $("#btn-prev-unreviewed");
   const nextUnreviewedBtn = $("#btn-next-unreviewed");
   if (prevUnreviewedBtn) prevUnreviewedBtn.disabled = counts.remaining === 0;
@@ -7045,7 +7063,7 @@ function activeRunId(articleId = state.currentId) {
 function annotationsUrl(articleId, suffix = "") {
   const runId = activeRunId(articleId);
   if (!runId) return null;
-  return `/api/annotations/${encodeURIComponent(articleId)}/${encodeURIComponent(runId)}${suffix}`;
+  return `/api/curation/${encodeURIComponent(articleId)}/${encodeURIComponent(runId)}${suffix}`;
 }
 
 async function saveAnnotation(path, extra = {}, options = {}) {
@@ -7208,7 +7226,7 @@ function renderReviewErrorBanner() {
     return;
   }
   el.textContent =
-    "\u26a0 This run's review file could not be read, so no review state is " +
+    "\u26a0 This article's curated file could not be read, so no review state is " +
     "shown or editable. Fix or remove it by hand: " + state.reviewError;
   el.style.display = "block";
 }
@@ -7220,14 +7238,37 @@ function fetchAnnotations(id) {
 }
 
 function applyAnnotationPayload(payload) {
-  // A corrupt review file is reported explicitly, never as "no reviews" —
-  // the two mean very different things to someone auditing a document.
+  // A corrupt curated file is reported explicitly, never as "no reviews".
   state.reviewError = payload?.review_error || null;
   state.annotations = {};
   for (const ann of (payload?.annotations || [])) {
     state.annotations[ann.path] = ann;
   }
+  state.curationUnlinked = payload?.unlinked || [];
+  state.curationUnfit = payload?.unfit || {};
   renderReviewErrorBanner();
+  renderCurationWarning();
+}
+
+function renderCurationWarning() {
+  const el = $("#curation-warning");
+  if (!el) return;
+  const unlinked = (state.curationUnlinked || []).length;
+  const unfit = Object.keys(state.curationUnfit || {}).length;
+  el.hidden = !unlinked && !unfit;
+  if (el.hidden) return;
+  const parts = [];
+  if (unfit) {
+    parts.push(`${unfit} approved value${unfit === 1 ? "" : "s"} no longer fit${unfit === 1 ? "s" : ""} ` +
+      "the schema and are left out of exports. `litschema validate` lists them.");
+  }
+  if (unlinked) {
+    parts.push(`${unlinked} approved list element${unlinked === 1 ? " is" : "s are"} from another ` +
+      "run and not linked to this one, so export will refuse this article.");
+  }
+  const text = parts.join(" ");
+  el.setAttribute("aria-label", text);
+  el.querySelector(".mark-tip").textContent = text;
 }
 
 async function loadAnnotations(id) {
@@ -7422,6 +7463,24 @@ function selectNextReviewPath(kind) {
 
   const currentIndex = state.selectedPath ? paths.indexOf(state.selectedPath) : -1;
   const nextPath = paths[(currentIndex + 1) % paths.length];
+  const row = document.querySelector(`tr.clickable[data-path="${CSS.escape(nextPath)}"]`)
+    || document.querySelector(`.cell-value[data-path="${CSS.escape(nextPath)}"]`)?.closest("tr.clickable");
+  if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+  selectTableRow(nextPath);
+}
+
+// Unreviewed fields graded low, medium or can't verify, in document order.
+function flaggedReviewPaths() {
+  if (!state.extraction || !state.grade) return [];
+  return orderedReviewPaths().filter(path => !controllingAnnotation(path) && flaggedGradeFor(path));
+}
+
+function selectNextFlaggedPath() {
+  const paths = flaggedReviewPaths();
+  if (paths.length === 0) return;
+  const currentIndex = state.selectedPath ? paths.indexOf(state.selectedPath) : -1;
+  const nextPath = paths[(currentIndex + 1) % paths.length];
+  revealPath(nextPath);
   const row = document.querySelector(`tr.clickable[data-path="${CSS.escape(nextPath)}"]`)
     || document.querySelector(`.cell-value[data-path="${CSS.escape(nextPath)}"]`)?.closest("tr.clickable");
   if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });

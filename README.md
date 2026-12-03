@@ -50,12 +50,12 @@ One folder per paper, in plain JSON you can diff in git:
 data/papers/<article-id>/
   article-metadata.json        identity and bibliographic metadata
   prepared-text.json           how the PDF was converted, hashed
+  curated.json                 the values you approved
   extraction-runs/<run-id>/
     agent-extraction.json      the values, valid against your schema
     agent-reasoning.json       per value: cited lines, basis, note
     run.json                   input hashes and the model
     grades/<grade-id>.json     the grader's confidence per value
-    review.json                your verdicts
 ```
 
 Published runs never change; re-extracting adds a new run beside the old one
@@ -72,8 +72,8 @@ and leaves its review alone. PDFs and the text converted from them stay out of g
   model. In an 18-paper pilot, 85% of stated values scored 0.9 or higher
   and 29% of inferred values scored below 0.6.
 - **You review in your browser.** The review app runs locally and records each
-  verify, correction, or removal as one entry in `review.json`, so the git diff
-  is the audit log.
+  verify, correction, or removal as one entry in `curated.json`, so the git
+  diff is the audit log.
 - **Export** writes the values with your corrections, plus one provenance
   record per paper: DOI, run, model, review status, and grade flags.
 

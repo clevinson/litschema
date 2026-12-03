@@ -112,10 +112,6 @@ class RunFiles:
     def run_json(self) -> Path:
         return self.run_dir / "run.json"
 
-    @property
-    def review(self) -> Path:
-        return self.run_dir / "review.json"
-
     def read_run_json(self) -> dict:
         return json.loads(self.run_json.read_text())
 
@@ -375,8 +371,21 @@ def run_summary(run: RunFiles, *, active_run_id: str | None) -> dict:
         "created_at": text(record.get("created_at")),
         "schema_hash": text(record.get("schema_hash")),
         "model": text(agent.get("model")),
-        "reviewed": run.review.is_file(),
+        "reviewed": _is_review_source(run),
     }
+
+
+def _is_review_source(run: RunFiles) -> bool:
+    """Whether a person approved anything from this run."""
+    from .reviews import ReviewCorruptError, read_curated
+
+    try:
+        curated = read_curated(run.article)
+    except ReviewCorruptError:
+        return False
+    return any(e.get("source") == run.run_id for e in curated.values.values()) or any(
+        o["run"] == run.run_id for e in curated.elements.values() for o in e.get("origins", ())
+    )
 
 
 def _hash_file(path: Path, what: str) -> str:

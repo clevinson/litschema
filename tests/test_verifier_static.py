@@ -391,7 +391,10 @@ def test_verifier_scopes_review_navigation_to_current_article() -> None:
     assert "countFieldsUnderPath" not in html
     assert "reviewed${flagText}" not in html
     assert " flagged</span>" not in html.lower()
-    assert " flagged`" not in html.lower()
+    # "Flagged" names what the grader flagged, never a reviewer's edit.
+    assert 'id="flag-jump"' in html
+    assert "flaggedReviewPaths().length" in html
+    assert "!controllingAnnotation(path) && flaggedGradeFor(path)" in html
     assert "edited" in html.lower()
     assert "shortCitation" in html
     assert "article.confidence" not in html
@@ -497,7 +500,7 @@ def test_verifier_reads_and_writes_reviews_against_an_explicit_run() -> None:
     assert "function activeRunId(" in html
     assert "function annotationsUrl(" in html
     # Every annotation URL is built through the run-aware helper.
-    assert "/api/annotations/${id}`" not in html
+    assert "/api/curation/${id}`" not in html
 
 
 def test_annotation_mutations_capture_the_article_id() -> None:

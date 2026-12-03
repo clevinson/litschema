@@ -253,3 +253,51 @@ solo case to serve the uncommon shared one; removing ORCID support entirely,
 which would have to be rebuilt for dual review and abandons the non-Git user;
 and treating a self-typed identifier as equivalent to Git history, which it is
 not — it carries no timestamp and nothing verifies it.
+
+
+## 2026-11-28 — A curated file per article replaces the run-bound overlay
+
+**Context:** `review.json` lives inside one run and stores a verification as
+an empty entry, so the approved value exists only as long as that run does and
+the reviewed dataset is never a file anyone can read. Positional array paths
+tie every entry to one run's ordering. Most of the overlay's rules exist to
+work around that: array tombstones, appends past the raw length, terminal
+container overrides, the canonical frontier, and review transfer between runs.
+No project holds reviews that need keeping, so a format change costs nothing
+now and a migration later.
+
+**Decision:** each article has one `curated.json` holding only what a person
+approved: values at leaf paths, and list elements with a permanent ID and
+links to their position in each run. Runs and the curated file are the two
+records; review state, progress, and exports are derived by comparing them.
+litschema never writes the curated file on its own. A person accepts or
+corrects a value, and adds or removes an element. Git is the history.
+
+List identity follows two rules. Identity is assigned once and stored: an
+element ID is derived from the first run and position it was approved from,
+so separate clones mint the same ID. Matching a later run's elements is a
+separate step that proposes links, by declared key and then by similarity,
+and a confirmed link is stored instead of recomputed. Members of a list of
+scalars are elements too, matched on equal value: extraction cites and grades
+each member on its own lines, so each is reviewed on its own.
+
+This supersedes the 2026-07-14 run-bound overlay and container semantics and
+the 2026-07-25 `add` op. It reverses the 2026-07-14 rejection of leaf entries
+under an approved parent: approving a section now writes each leaf, which
+removes the frontier and subtree-unreview rules. It keeps one entry per path,
+optional attribution, and explicit corrupt state.
+
+**Rationale:** storing the value makes an approval outlive its run and lets
+a second model's run be scored against it with the same comparison used for
+a first review. Stable element IDs are how list CRDTs such as Automerge keep
+identity through inserts and deletes, and the three ways to match a list
+(by value, by key, keyless) follow Kubernetes server-side apply.
+
+**Rejected:** seeding the curated file with a full copy of a run, which puts
+machine values in the person's file and leaves two copies of every unreviewed
+value; a separate file for provenance, which a partial document gains nothing
+from; random element IDs, which duplicate an element approved in two clones;
+natural keys as element IDs, which break when a person corrects the key;
+recomputing matches on each load, which lets a correction change which
+elements pair up; and approving a list of scalars as one value, which would
+drop the per-member citations and grades every run already records.

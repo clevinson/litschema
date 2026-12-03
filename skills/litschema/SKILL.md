@@ -105,6 +105,7 @@ prepare them, then extract them on the current schema.
 | Grade | `litschema grade --all`, or `litschema grade <id>` | published runs |
 | Review | `litschema verify` | published runs |
 | Export | `litschema export -f csv -o data.csv --audit-output audit.jsonl` | published runs |
+| Compare runs, or report on values | `litschema export -o data.jsonl --values-output values.csv --all-runs`, then read `values.csv`: one row per value with its run, model, cited lines, basis, grade and review state | published runs |
 | Check where things stand | `litschema status` | nothing |
 | Update skills | `litschema skills install --project --force` | nothing |
 | Change the litschema version | install that version, set `litschema_version` in `litschema.yaml`, then update skills | the user's request |
@@ -125,8 +126,10 @@ State these as facts when a request departs from the order.
   values.
 - **Export before review is finished:** the export includes unreviewed
   values; the audit file marks each paper's review status.
-- **Re-extracting a reviewed paper:** the new run becomes active without the
-  reviews. The old run keeps them, and `litschema runs activate` switches back.
+- **Re-extracting a reviewed paper:** the new run becomes active and is
+  compared with the approved values. Approved list elements have no link to
+  the new run, so `export` refuses the paper until they are linked or
+  `litschema runs activate` switches back.
 - **Changing the litschema version:** commands and skills then run under that
   version. The changelog lists breaking changes for the versions in between.
 
@@ -136,8 +139,12 @@ These hold even if the user insists. Each protects the claim that every value
 traces to its source and to a person who checked it.
 
 - **Never hand-edit a published run** (extraction, reasoning, `run.json`,
-  grades, `review.json`). Corrections go in the review app, which records them
-  as overrides; new values come from re-extracting.
+  grades). Corrections go in the review app; new values come from
+  re-extracting.
+- **Never approve a value yourself.** `curated.json` holds what a person
+  approved. Edit it only when the user asks for a specific change, such as
+  renaming a path after a schema change, then run `litschema validate` and
+  report what it says.
 - **Never publish an extraction that failed validation.** Fix it and validate
   again, or record the paper as failed.
 - **Never let a subagent publish, and never name a model you didn't choose**

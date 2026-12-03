@@ -52,6 +52,43 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `review.json` inside a run is no longer read, and litschema does not
+  convert it. Reviews made with earlier versions need redoing.
+
+### Added
+
+- `litschema export --values-output PATH` writes one row per value: article,
+  run, model, path, value, review state, approved value, basis, cited lines,
+  the extractor's note, grade band and confidence, and reviewer. `--all-runs`
+  covers every published run of each paper, each scored against the approved
+  values.
+- A graded paper shows a counter of unreviewed values the grader flagged,
+  beside the review progress. Each click jumps to the next flagged value in
+  document order, opening its section if collapsed.
+- Review is stored in one `curated.json` per article, holding the values a
+  person approved. Each list element gets a permanent ID linked to its
+  position in a run, so an approval no longer depends on one run's ordering.
+  Review state is derived by comparing the curated file with a run: activate
+  a second model's run and the review app shows where it matches the approved
+  values and where they correct it.
+- `litschema validate` checks every curated file: paths, links to runs, and
+  element IDs. It lists approved values that no longer fit the schema.
+- `litschema export` refuses an article whose approved list elements have no
+  link to the active run, since exporting both sets could count an element
+  twice. `--allow-unlinked` writes both and marks them in the audit sidecar.
+
+### Changed
+
+- A schema change no longer drops approved values. Export leaves out the
+  ones that no longer fit and says how many.
+- Identifier slots are reviewed and counted like any value. Only the root
+  record's identifier, the article's ID, is skipped.
+- Accepting a section writes one entry per value. A note goes on one value.
+- The review endpoints moved from `/api/annotations/` to `/api/curation/`.
+  The audit sidecar gains `unlinked` and `unfit`.
+
 ## [0.1.3] — 2026-12-02
 
 ### Breaking changes

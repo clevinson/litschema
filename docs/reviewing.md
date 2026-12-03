@@ -25,7 +25,9 @@ beside the text. If the text was re-converted after this run was extracted, a
 warning mark beside the Extraction Review heading says so: the cited line
 numbers may be off. The right pane lists the extracted values in document
 order. Each section collapses to a one-line summary of its review status, and
-a section whose fields are all reviewed starts collapsed.
+a section whose fields are all reviewed starts collapsed. When the paper is
+graded, a counter beside the progress shows how many unreviewed values the
+grader flagged. Click it to jump to the next one.
 
 ![Reviewing a paper](assets/audit.png)
 
@@ -37,7 +39,7 @@ Select a value to see its evidence:
 
 Then **verify** the value, **correct** it with a typed editor, or **remove**
 it. Free text edits in a box that grows with the value; Shift+Enter adds a
-line break. Each action writes one entry to the run's `review.json`. Press
-`Esc` to go back to the overview.
+line break. Each action writes one entry to the article's `curated.json`.
+Press `Esc` to go back to the overview.
 
 ![Review flow](assets/review.gif)

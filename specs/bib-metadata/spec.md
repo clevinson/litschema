@@ -17,7 +17,7 @@ layers. Extraction, reasoning, and review belong to the selected immutable run
 | identity | `id`, `filename`, `original_filename`, `file_sha256`, `added_at`, `open_access` | assemble, registry sync (`open_access` only) |
 | source metadata | the `bib_metadata` block (below) | see "Writers" |
 | domain extraction | active run's `agent-extraction.json` | the extraction agent |
-| review overlay | active run's `review.json` | the verifier or review CLI |
+| approved values | the article's `curated.json` | the review app |
 
 The `bib_metadata` block holds only the fields in `BIB_FIELDS`
 (`title, authors, corporate_author, year, journal, doi, publisher, url,

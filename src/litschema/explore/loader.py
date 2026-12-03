@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,13 @@ from ..articles import (
     article_files,
 )
 from ..config import LitSchemaConfig
-from ..reviews import effective_extraction, read_reviews
+from ..reviews import (
+    effective_extraction,
+    read_curated,
+    read_reviews,
+    unfit_entries,
+    unlinked_elements,
+)
 from ..schema_resolution import resolve_extraction_schema
 
 
@@ -248,6 +254,10 @@ class ReviewedRecord:
     run: Any
     fields: dict[str, dict]
     data: dict
+    # Approved elements from other runs that this run has no link to.
+    unlinked: list[str] = field(default_factory=list)
+    # Curated entries that no longer fit the schema, with the reason.
+    unfit: dict[str, str] = field(default_factory=dict)
 
 
 def iter_reviewed_records(cfg: LitSchemaConfig, id_slot: str | None = None):
@@ -262,6 +272,10 @@ def iter_reviewed_records(cfg: LitSchemaConfig, id_slot: str | None = None):
     from ..articles import iter_metadata_paths
     from ..runs import active_run, is_error_marker
 
+    try:
+        schema = resolve_extraction_schema(cfg)
+    except Exception:
+        schema = None
     for metadata_path in iter_metadata_paths(cfg):
         article_id = metadata_path.parent.name
         run = active_run(article_files(cfg, article_id))
@@ -275,12 +289,14 @@ def iter_reviewed_records(cfg: LitSchemaConfig, id_slot: str | None = None):
         # The overlay is defined by specs/reviews/spec.md and applied there;
         # a corrupt review must not silently degrade to raw values.
         fields = read_reviews(run)
-        data = effective_extraction(run, fields) if fields else raw
+        unlinked = unlinked_elements(run)
+        unfit = unfit_entries(read_curated(run.article), schema) if schema else {}
+        data = effective_extraction(run, unfit=set(unfit), include_unlinked=True)
         # Honor either an in-record id or fall back to the directory name when
         # the schema's id_slot isn't `article_id`.
         if id_slot and id_slot not in data:
             data[id_slot] = article_id
-        yield ReviewedRecord(article_id, run, fields, data)
+        yield ReviewedRecord(article_id, run, fields, data, unlinked, unfit)
 
 
 def load_reviewed_records(
