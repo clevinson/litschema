@@ -747,3 +747,123 @@ def test_a_list_with_added_items_takes_no_whole_value(tmp_path) -> None:
     upsert_review(run, "tags[0]", _add("z"), schema=schema)
     with pytest.raises(ReviewContractError, match="added items"):
         upsert_review(run, "tags", _add("w"))
+
+
+# ── blanks, identifiers and null lists ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+@pytest.mark.parametrize("path", ["experiments[0].label", "title", "tags[0]"])
+def test_a_run_value_is_not_replaced_with_blank_text(tmp_path, path, value) -> None:
+    _, schema = _schema_run(tmp_path)
+    run = make_run(tmp_path, {**DATA, "tags": ["x"]})
+    with pytest.raises(ReviewContractError, match="blank"):
+        upsert_review(run, path, _replace(value), schema=schema)
+    assert not curated_path(run.article).exists()
+
+
+SITE_SCHEMA = (
+    SCHEMA.replace(
+        "      tags:\n",
+        "      site:\n        range: Site\n        inlined: true\n      tags:\n",
+    )
+    + """  Place:
+    attributes:
+      code:
+        identifier: true
+      name: {}
+  Site:
+    attributes:
+      note: {}
+      place:
+        range: Place
+        inlined: true
+      places:
+        range: Place
+        multivalued: true
+        inlined_as_list: true
+"""
+)
+
+
+def _site_run(tmp_path: Path, site: dict):
+    _, schema = _schema_run(tmp_path, SITE_SCHEMA)
+    return make_run(tmp_path, {**DATA, "site": site}), schema
+
+
+@pytest.mark.parametrize("path", ["site", "site.place"])
+def test_clearing_an_object_does_not_empty_an_identifier(tmp_path, path) -> None:
+    run, schema = _site_run(tmp_path, {"note": "n", "place": {"code": "C", "name": "N"}})
+    upsert_review(run, "site.note", {}, schema=schema)
+    before = curated_path(run.article).read_bytes()
+    with pytest.raises(ReviewContractError, match=r"site\.place\.code is an identifier"):
+        upsert_review(run, path, REMOVE, schema=schema)
+    assert curated_path(run.article).read_bytes() == before
+
+
+def test_an_object_without_identifiers_still_clears(tmp_path) -> None:
+    run, schema = _site_run(tmp_path, {"note": "n"})
+    assert upsert_review(run, "site", REMOVE, schema=schema) == {"site.note": REMOVE}
+
+
+def test_identifiers_in_removed_records_do_not_stop_a_clear(tmp_path) -> None:
+    run, schema = _site_run(tmp_path, {"note": "n", "places": [{"code": "C"}]})
+    fields = upsert_review(run, "site", REMOVE, schema=schema)
+    assert fields == {"site.note": REMOVE, "site.places[0]": REMOVE}
+
+
+def _null_list_run(tmp_path: Path):
+    _, schema = _schema_run(tmp_path)
+    return make_run(tmp_path, {**DATA, "tags": None}), schema
+
+
+def test_items_can_be_added_to_a_null_list(tmp_path) -> None:
+    run, schema = _null_list_run(tmp_path)
+    upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    assert upsert_review(run, "tags[1]", _add("w"), schema=schema) == {
+        "tags[0]": _add("z"),
+        "tags[1]": _add("w"),
+    }
+    assert effective_extraction(run)["tags"] == ["z", "w"]
+    assert validation_problems(run.article) == []
+    with pytest.raises(ReviewContractError, match="already"):
+        upsert_review(run, "tags[2]", _add("z"), schema=schema)
+
+
+@pytest.mark.parametrize(
+    ("path", "with_schema", "match"),
+    [("tags[0]", False, "schema"), ("title[0]", True, "not a list")],
+)
+def test_a_null_needs_a_multivalued_slot_to_take_items(tmp_path, path, with_schema, match) -> None:
+    _, schema = _schema_run(tmp_path)
+    run = make_run(tmp_path, {**DATA, "tags": None, "title": None})
+    with pytest.raises(ReviewContractError, match=match):
+        upsert_review(run, path, _add("z"), schema=schema if with_schema else None)
+    assert not curated_path(run.article).exists()
+
+
+def test_a_null_list_is_either_approved_empty_or_added_to(tmp_path) -> None:
+    run, schema = _null_list_run(tmp_path)
+    upsert_review(run, "tags", {}, schema=schema)
+    with pytest.raises(ReviewContractError, match="separately"):
+        upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    unreview_subtree(run, "tags")
+    upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    with pytest.raises(ReviewContractError, match="added items"):
+        upsert_review(run, "tags", {}, schema=schema)
+
+
+def test_a_filled_null_list_can_be_finished(tmp_path) -> None:
+    _, schema = _schema_run(tmp_path)
+    run = make_run(tmp_path, {"article_id": "a", "tags": None})
+    upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    progress = review_progress(run, exclude={"article_id"})
+    assert (progress["n_fields"], progress["is_complete"]) == (1, True)
+
+
+def test_accepting_a_section_skips_a_filled_null_list(tmp_path) -> None:
+    run, _ = _site_run(tmp_path, {"note": "n", "places": None})
+    _, schema = _schema_run(tmp_path, SITE_SCHEMA)
+    upsert_review(run, "site.places[0]", _add({"code": "C"}), schema=schema)
+    upsert_review(run, "site", {}, schema=schema)
+    assert list(read_curated(run.article).values) == ["site.note"]

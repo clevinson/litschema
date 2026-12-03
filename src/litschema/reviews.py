@@ -62,8 +62,15 @@ class _Review:
     def node(self, parts: Parts):
         return resolve(self.data, format_path(parts)) if parts else self.data
 
-    def base_length(self, list_path: str) -> int:
-        return len(resolve(self.data, list_path)) if path_resolves(self.data, list_path) else 0
+    def is_blank(self, path: str) -> bool:
+        """Whether the run lacks the property or holds null there."""
+        return not path_resolves(self.data, path) or resolve(self.data, path) is None
+
+    def base_items(self, list_path: str) -> list:
+        return [] if self.is_blank(list_path) else resolve(self.data, list_path)
+
+    def has_added(self, list_path: str) -> bool:
+        return any(entry["list"] == list_path for entry in self.curated.added)
 
     def added_paths(self) -> list[Parts]:
         """The run path of each added entry, in file order."""
@@ -71,7 +78,7 @@ class _Review:
         found: list[Parts] = []
         for entry in self.curated.added:
             path = entry["list"]
-            index = counts.get(path, self.base_length(path))
+            index = counts.get(path, len(self.base_items(path)))
             counts[path] = index + 1
             found.append((*parse_path(path), index))
         return found
@@ -89,7 +96,7 @@ class _Review:
         blocked = self.enclosing_decision(parts)
         if blocked is not None:
             raise ReviewContractError(
-                f"{blocked} was removed or added whole, so {format_path(parts)} cannot be "
+                f"{blocked} was removed, added or reviewed whole, so {format_path(parts)} cannot be "
                 f"reviewed separately"
             )
 
@@ -288,21 +295,24 @@ def upsert_review(
     elif op == "replace":
         if isinstance(resolve(review.data, key), dict | list):
             raise ReviewContractError(f"{key} is a container; correct its values one at a time")
+        _refuse_blank(key, value)
+        _refuse_added_items(review, key)
         curated.values[key] = {"value": value, "source": curated.run, **meta}
     else:
-        if getattr(_slot(schema, parts), "identifier", False):
-            raise ReviewContractError(f"{key} is an identifier and cannot be emptied")
-        _remove(review, parts, meta)
+        _remove(review, parts, meta, schema)
     return _save(run, review)
 
 
 def _accept(review: _Review, key: str, meta: dict) -> None:
     curated = review.curated
     is_leaf = not isinstance(resolve(review.data, key), dict | list)
+    if is_leaf:
+        _refuse_added_items(review, key)
     for leaf in leaf_paths(review.data, key):
         if not is_leaf and (
             leaf in curated.values
             or leaf in curated.removed
+            or review.has_added(leaf)
             or review.enclosing_decision(parse_path(leaf))
         ):
             continue
@@ -313,7 +323,7 @@ def _accept(review: _Review, key: str, meta: dict) -> None:
         }
 
 
-def _remove(review: _Review, parts: Parts, meta: dict) -> None:
+def _remove(review: _Review, parts: Parts, meta: dict, schema) -> None:
     curated = review.curated
     review.drop_beneath(parts)
     node = review.node(parts)
@@ -321,17 +331,26 @@ def _remove(review: _Review, parts: Parts, meta: dict) -> None:
         curated.removed[format_path(parts)] = dict(meta)
     elif isinstance(node, dict):
         for name in node:
-            _remove(review, (*parts, name), meta)
+            _remove(review, (*parts, name), meta, schema)
     elif isinstance(node, list):
         for index in range(len(node)):
-            _remove(review, (*parts, index), meta)
+            _remove(review, (*parts, index), meta, schema)
     else:
+        if getattr(_slot(schema, parts), "identifier", False):
+            raise ReviewContractError(
+                f"{format_path(parts)} is an identifier and cannot be emptied"
+            )
         curated.values[format_path(parts)] = {"value": None, "source": curated.run, **meta}
 
 
 def _refuse_blank(key: str, value) -> None:
     if isinstance(value, str) and not value.strip():
-        raise ReviewContractError(f"{key} cannot be added blank")
+        raise ReviewContractError(f"{key} cannot be blank")
+
+
+def _refuse_added_items(review: _Review, key: str) -> None:
+    if review.has_added(key):
+        raise ReviewContractError(f"{key} is a list with added items; add to it instead")
 
 
 def _refuse_repeat(review: _Review, list_path: str, value, *, editing: int | None = None) -> None:
@@ -340,8 +359,7 @@ def _refuse_repeat(review: _Review, list_path: str, value, *, editing: int | Non
         return
     curated = review.curated
     present = []
-    base = resolve(review.data, list_path) if path_resolves(review.data, list_path) else []
-    for index, item in enumerate(base):
+    for index, item in enumerate(review.base_items(list_path)):
         path = f"{list_path}[{index}]"
         if path not in curated.removed:
             present.append(curated.values.get(path, {"value": item})["value"])
@@ -385,18 +403,16 @@ def _add(review: _Review, parts: Parts, value, meta: dict, schema) -> None:
 
     if isinstance(last, str):
         _require_object(review, parent_parts, key)
-        if any(entry["list"] == key for entry in curated.added):
-            raise ReviewContractError(f"{key} is a list with added items; add to it instead")
+        _refuse_added_items(review, key)
         curated.values[key] = {"value": value, **meta}
         return
 
     list_path = format_path(parent_parts)
-    if path_resolves(review.data, list_path):
-        if not isinstance(resolve(review.data, list_path), list):
-            raise ReviewContractError(f"{list_path} is not a list in this run")
-    else:
+    if review.is_blank(list_path):
         _require_missing_list(review, parent_parts, schema)
-    end = review.base_length(list_path) + sum(e["list"] == list_path for e in curated.added)
+    elif not isinstance(resolve(review.data, list_path), list):
+        raise ReviewContractError(f"{list_path} is not a list in this run")
+    end = len(review.base_items(list_path)) + sum(e["list"] == list_path for e in curated.added)
     if last != end:
         raise ReviewContractError(f"{key} must be one past the end of the list (index {end})")
     _refuse_repeat(review, list_path, value)
@@ -413,13 +429,13 @@ def _require_object(review: _Review, parts: Parts, key: str) -> None:
 
 
 def _require_missing_list(review: _Review, parts: Parts, schema) -> None:
-    """A list the run left out must be a property the schema says is a list."""
+    """A list the run left out or holds as null must be a property the schema says is a list."""
     path = format_path(parts)
     _require_object(review, parts[:-1], path)
     if not isinstance(parts[-1], str):
         raise ReviewContractError(f"{path} does not resolve against this run's extraction")
     if schema is None:
-        raise ReviewContractError(f"{path} is missing here; adding to it needs a schema")
+        raise ReviewContractError(f"{path} is empty in this run; adding to it needs a schema")
     if not getattr(_slot(schema, parts), "multivalued", False):
         raise ReviewContractError(f"{path} is not a list in the schema")
 
@@ -480,7 +496,7 @@ def effective_extraction(
         if f"added[{index}]" not in skip:
             added.setdefault(entry["list"], []).append(copy.deepcopy(entry["value"]))
     for path, items in added.items():
-        if not path_resolves(review.data, path):
+        if review.is_blank(path):
             *parent, name = parse_path(path)
             new_values.setdefault(tuple(parent), {})[name] = items
 
@@ -535,6 +551,10 @@ def review_progress(
         for added in _added_leaf_paths(path, override.get("value")):
             if added not in paths and added not in skip:
                 paths.append(added)
+        # Added items stand in for a null list.
+        *parent, last = parse_path(path)
+        if isinstance(last, int) and format_path(tuple(parent)) in paths:
+            paths.remove(format_path(tuple(parent)))
 
     states = [effective_state(path, fields) for path in paths]
     verified, overridden = states.count(VERIFIED), states.count(OVERRIDDEN)
