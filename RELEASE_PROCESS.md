@@ -1,6 +1,6 @@
 # Release process
 
-At the moment the release process is kept deliberately light. All releases prior to v1.0 are considered semi-stable. We reserve the right to break backwards compatiblity, but don't anticipate doing so without good reason :)
+At the moment the release process is kept deliberately light. All releases prior to v1.0 are considered semi-stable. We reserve the right to break backwards compatibility, but don't anticipate doing so without good reason :)
 
 Prior to v1.0, each minor increment (major/minor/patch) MAY indicate a breaking change, or signfiicant feature addition, whereas patch increments will be used to indicate bug fixes / minor additions. The [CHANGELOG.md](./CHANGELOG.md) will be the canonical source of breaking changes for each version.
 

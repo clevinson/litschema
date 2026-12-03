@@ -167,3 +167,14 @@ scripts.fix = [
 [tool.uv]
 # Rebuild the editable install when commits or tags move the hatch-vcs version.
 cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
+
+[tool.codespell]
+# Ref: https://github.com/codespell-project/codespell#using-a-config-file
+skip = '.git,.git-meta,.gitignore,.gitattributes,.*cache,.venv,.tox,.eggs,*.egg-info,__pycache__,*.pdf,*.svg,*.css,*.min.*,*.lock,.npm,*/build/*,site,./tests/fixtures/render'
+check-hidden = true
+# Ignore: words quoted as misspellings in prose (a misspelled `overide`),
+# the deliberately misspelled "valu" key in tests/test_webapp_app.py,
+# and the `fig(?:ure)` regex group in src/litschema/webapp/render.py
+ignore-regex = 'misspelled `\w+`|"valu"|\(\?:[u]re\)'
+# unparseable - accepted variant spelling; regrading - re-grading; theses - plural of thesis
+ignore-words-list = 'unparseable,regrading,theses'
