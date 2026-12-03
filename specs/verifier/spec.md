@@ -37,7 +37,7 @@ Pending: any UI for supplying omitted values. The `add` op works end to end
 through the API; the document view exposes no affordance for it.
 
 Browser coverage lives in `tests/browser_verify_flow.py`, which drives the real
-click path and asserts both what lands in `review.json` and what the page
+click path and asserts both what lands in `curated.json` and what the page
 renders. It runs against a copy of a fixture project in a temp directory,
 serving it itself, so it never touches a real one. It is not in the pytest
 suite because playwright is not a project dependency.
@@ -184,14 +184,13 @@ reports `null`.
 For a valid active run with a resolved schema, it returns:
 
 - `field_paths`: canonical leaf paths in the raw active extraction plus the
-  leaves contributed by `add` overrides, excluding every slot marked
-  `identifier: true`; containers are not leaves. Slots the extraction omitted
-  and no reviewer has supplied never enter the denominator;
+  leaves of elements and values a person added, excluding the root record's
+  identifier; containers are not leaves. Slots the extraction omitted and no
+  reviewer has supplied never enter the denominator;
 - `n_fields = len(field_paths)`;
-- `n_verified`: paths controlled by exact or ancestor verification without an
-  override;
-- `n_overridden`: paths controlled by an exact or terminal ancestor
-  replace/remove override;
+- `n_verified`: paths whose approved value equals the run's;
+- `n_overridden`: paths whose approved value differs, paths inside a removed
+  element, and added paths;
 - `n_reviewed = n_verified + n_overridden`;
 - `n_unreviewed = n_fields - n_reviewed`;
 - `review_progress = n_reviewed / n_fields` when `n_fields > 0`, otherwise
@@ -199,11 +198,10 @@ For a valid active run with a resolved schema, it returns:
 - `is_complete = true` only when a valid active run exists and
   `n_reviewed == n_fields`.
 
-A note does not affect counts. A parent entry counts each raw descendant leaf
-once. A terminal container override counts the raw leaves under that container;
-replacement-only leaves do not change the denominator. Invalid review paths or
-a corrupt review file set `review_error` and make all review counts, progress,
-and completion `null`; the API never reports them as zero. An article without a
+A note does not affect counts. A removed element counts each raw leaf beneath
+it once. State is derived from the article's curated file
+(`specs/reviews/spec.md`). A corrupt curated file sets `review_error` and
+makes all review counts, progress, and completion `null`; the API never reports them as zero. An article without a
 valid active run reports `n_fields = 0`, review counts `0`, progress `0.0`, and
 `is_complete = false`.
 

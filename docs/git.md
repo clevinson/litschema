@@ -8,8 +8,9 @@ commit history.
 
 - `litschema.yaml`, your schema, `domain_context.md`, and
   `.codex/config.toml` (if you use Codex)
-- per paper: `article-metadata.json`, `prepared-text.json`, `active-run.json`
-- per run: the extraction, reasoning, `run.json`, grades, and `review.json`
+- per paper: `article-metadata.json`, `prepared-text.json`, `active-run.json`,
+  and `curated.json`
+- per run: the extraction, reasoning, `run.json`, and grades
 
 **Kept local:**
 

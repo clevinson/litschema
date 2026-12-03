@@ -35,7 +35,7 @@ Select a value to see its evidence:
 
 Then **verify** the value, **correct** it with a typed editor, or **remove**
 it. Free text edits in a box that grows with the value; Shift+Enter adds a
-line break. Each action writes one entry to the run's `review.json`. Press
-`Esc` to go back to the overview.
+line break. Each action writes one entry to the article's `curated.json`.
+Press `Esc` to go back to the overview.
 
 ![Review flow](assets/review.gif)

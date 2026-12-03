@@ -497,7 +497,7 @@ def test_verifier_reads_and_writes_reviews_against_an_explicit_run() -> None:
     assert "function activeRunId(" in html
     assert "function annotationsUrl(" in html
     # Every annotation URL is built through the run-aware helper.
-    assert "/api/annotations/${id}`" not in html
+    assert "/api/curation/${id}`" not in html
 
 
 def test_annotation_mutations_capture_the_article_id() -> None:

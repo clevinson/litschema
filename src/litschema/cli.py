@@ -95,24 +95,20 @@ def main(
 
 
 def _unattributed_review_count(cfg: LitSchemaConfig) -> int:
-    """Review entries carrying no reviewer, across every published run.
+    """Review decisions carrying no reviewer, across every article.
 
-    Corrupt review files are skipped rather than counted: they are reported by
-    their own consumers, and guessing at their contents here would be worse
-    than saying nothing.
+    Corrupt curated files are skipped: their own consumers report them.
     """
-    from .reviews import ReviewCorruptError, read_reviews
-    from .runs import iter_run_ids, run_files
+    from .reviews import ReviewCorruptError, decision_entries, read_curated
 
     total = 0
     for metadata_path in iter_metadata_paths(cfg):
         files = article_files(cfg, metadata_path.parent.name)
-        for run_id in iter_run_ids(files):
-            try:
-                fields = read_reviews(run_files(files, run_id))
-            except ReviewCorruptError:
-                continue
-            total += sum(1 for entry in fields.values() if not entry.get("reviewer"))
+        try:
+            entries = decision_entries(read_curated(files))
+        except ReviewCorruptError:
+            continue
+        total += sum(1 for entry in entries if not entry.get("reviewer"))
     return total
 
 
@@ -416,7 +412,55 @@ def validate(ctx: typer.Context):
     cfg = project.config
 
     typer.echo(f"{DIM}→ validating extractions against extraction schema{RESET}")
-    raise typer.Exit(code=validate_extraction.run(list(ctx.args), cfg))
+    code = validate_extraction.run(list(ctx.args), cfg)
+    if not ctx.args:
+        code = max(code, _validate_curated(cfg))
+    raise typer.Exit(code=code)
+
+
+def _validate_curated(cfg: LitSchemaConfig) -> int:
+    """Check every article's curated file. Returns 1 when one is unsound."""
+    from .reviews import (
+        ReviewCorruptError,
+        curated_path,
+        read_curated,
+        unfit_entries,
+        validation_problems,
+    )
+    from .schema_resolution import resolve_extraction_schema
+
+    schema = None
+    checked = unsound = unfit_total = 0
+    for metadata_path in iter_metadata_paths(cfg):
+        files = article_files(cfg, metadata_path.parent.name)
+        if not curated_path(files).is_file():
+            continue
+        checked += 1
+        problems = validation_problems(files)
+        if problems:
+            unsound += 1
+            typer.echo(f"INVALID: {curated_path(files)}")
+            for problem in problems:
+                typer.echo(f"  {problem}")
+            continue
+        if schema is None:
+            schema = resolve_extraction_schema(cfg)
+        try:
+            unfit = unfit_entries(read_curated(files), schema)
+        except ReviewCorruptError:
+            continue
+        if unfit:
+            unfit_total += len(unfit)
+            typer.secho(
+                f"{WARN} {curated_path(files)}: {len(unfit)} approved value(s) no longer "
+                f"fit the schema",
+                fg=typer.colors.YELLOW,
+            )
+            for key, reason in sorted(unfit.items()):
+                typer.echo(f"  {key}: {reason}")
+    if checked:
+        typer.echo(f"{checked - unsound}/{checked} curated files sound")
+    return 1 if unsound else 0
 
 
 @app.command(help="Launch the verification webapp.")
@@ -655,10 +699,16 @@ def export(
         "--allow-stale",
         help="Export runs extracted against an older schema instead of refusing",
     ),
+    allow_unlinked: bool = typer.Option(
+        False,
+        "--allow-unlinked",
+        help="Export approved list elements that have no link to the active run, "
+        "beside the run's own elements, instead of refusing",
+    ),
 ):
     from contextlib import ExitStack
 
-    from .export import FORMATS, StaleRunsError, export_records
+    from .export import FORMATS, StaleRunsError, UnlinkedElementsError, export_records
     from .grading import GradeCorruptError
     from .reviews import ReviewCorruptError
 
@@ -681,8 +731,10 @@ def export(
                 if audit_output is not None
                 else None
             )
-            summary = export_records(cfg, fmt, out, audit, allow_stale=allow_stale)
-    except StaleRunsError as exc:
+            summary = export_records(
+                cfg, fmt, out, audit, allow_stale=allow_stale, allow_unlinked=allow_unlinked
+            )
+    except (StaleRunsError, UnlinkedElementsError) as exc:
         # Nothing was written; remove the empty files the ExitStack opened so
         # a refused export leaves no half-truth behind.
         for path in (output, audit_output):
@@ -707,6 +759,20 @@ def export(
         typer.secho(
             f"{WARN} stale: {len(summary.stale_articles)} article(s) on an older schema "
             f"exported anyway; values with no column in today's CSV are dropped",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    if summary.unlinked_articles:
+        typer.secho(
+            f"{WARN} unlinked: {len(summary.unlinked_articles)} article(s) exported with "
+            f"approved list elements beside the active run's own; check for duplicates",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    if summary.unfit_entries:
+        typer.secho(
+            f"{WARN} unfit: {summary.unfit_entries} approved value(s) no longer fit the "
+            f"schema and were left out; `litschema validate` lists them",
             fg=typer.colors.YELLOW,
             err=True,
         )

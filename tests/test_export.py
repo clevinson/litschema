@@ -47,22 +47,17 @@ def _write_article(project: Path, article_id: str, extraction: dict) -> Path:
 
 
 def test_export_jsonl_is_the_reviewed_truth(tmp_path: Path) -> None:
+    from .helpers import review_test_run
+
     project = _project(tmp_path)
     _write_article(
         project,
         "smith-2024",
         {"article_id": "smith-2024", "study_type": "field_trial", "sample_size": 12},
     )
-    from .helpers import TEST_RUN_ID
-
-    run_dir = project / "data" / "papers" / "smith-2024" / "extraction-runs" / TEST_RUN_ID
-    (run_dir / "review.json").write_text(
-        json.dumps(
-            {
-                "version": 2,
-                "fields": {"sample_size": {"override": {"op": "replace", "value": 18}}},
-            }
-        )
+    review_test_run(
+        project / "data" / "papers" / "smith-2024",
+        {"sample_size": {"override": {"op": "replace", "value": 18}}},
     )
     # Error markers never export.
     _write_article(project, "broken", {"article_id": "broken", "error": True, "reason": "x"})
@@ -132,10 +127,6 @@ def test_export_rejects_unknown_format_and_missing_schema(tmp_path: Path) -> Non
     assert "Traceback" not in no_schema.output
 
 
-def _review(run_dir: Path, fields: dict) -> None:
-    (run_dir / "review.json").write_text(json.dumps({"version": 2, "fields": fields}))
-
-
 def _audit(project: Path, tmp_path: Path, *extra: str) -> tuple[dict, str]:
     audit_file = tmp_path / "audit.jsonl"
     result = runner.invoke(
@@ -159,13 +150,13 @@ def test_export_audit_reports_review_status_per_article(tmp_path: Path) -> None:
     done = _write_article(project, "done", {**record, "article_id": "done"})
     part = _write_article(project, "part", {**record, "article_id": "part"})
     _write_article(project, "none", {**record, "article_id": "none"})
-    from .helpers import TEST_RUN_ID
+    from .helpers import review_test_run
 
-    _review(done / "extraction-runs" / TEST_RUN_ID, {
+    review_test_run(done, {
         "study_type": {},
         "sample_size": {"override": {"op": "replace", "value": 18}},
     })
-    _review(part / "extraction-runs" / TEST_RUN_ID, {"study_type": {}})
+    review_test_run(part, {"study_type": {}})
 
     audit, output = _audit(project, tmp_path)
 
@@ -372,3 +363,64 @@ def test_export_summary_refuses_schema_drift_and_counts_source_drift(tmp_path: P
     out = io.StringIO()
     assert export_records(cfg, "jsonl", out, allow_stale=True).stale_articles == ["old"]
     assert {json.loads(line)["article_id"] for line in out.getvalue().splitlines()} == {"a", "old"}
+
+
+def test_export_refuses_approved_elements_the_active_run_has_no_link_to(tmp_path: Path) -> None:
+    """Approved from one run, then a second run activated: both sets or neither."""
+    from .helpers import publish_test_run, review_test_run
+
+    project = _project(tmp_path)
+    record = {"article_id": "a", "study_type": "field_trial", "crops": ["maize", "wheat"]}
+    article = _write_article(project, "a", record)
+    review_test_run(article, {"crops[0]": {}, "study_type": {}})
+    publish_test_run(article, record, run_id="01TESTRUN0000000000000000B")
+    args = ["--config", str(project / "litschema.yaml"), "export"]
+
+    refused = runner.invoke(cli.app, [*args, "--output", str(tmp_path / "out.jsonl")])
+
+    assert refused.exit_code == 2
+    assert "no link to the active run (a)" in refused.output
+    assert "--allow-unlinked" in refused.output
+    assert not (tmp_path / "out.jsonl").exists()
+
+    audit_file = tmp_path / "audit.jsonl"
+    allowed = runner.invoke(
+        cli.app,
+        [*args, "--allow-unlinked", "--output", str(tmp_path / "out.jsonl"),
+         "--audit-output", str(audit_file)],
+    )
+
+    assert allowed.exit_code == 0, allowed.output
+    assert "unlinked: 1 article(s)" in allowed.output
+    exported = json.loads((tmp_path / "out.jsonl").read_text())
+    assert exported["crops"] == ["maize", "wheat", "maize"]
+    audit = json.loads(audit_file.read_text())
+    assert len(audit["unlinked"]) == 1 and audit["unlinked"][0].startswith("crops[")
+    # Values outside lists carry across runs.
+    assert audit["fields"] == {"study_type": {}}
+
+
+def test_validate_checks_curated_files(tmp_path: Path) -> None:
+    from .helpers import review_test_run
+
+    project = _project(tmp_path)
+    article = _write_article(
+        project, "a", {"article_id": "a", "study_type": "field_trial", "crops": ["maize"]}
+    )
+    review_test_run(article, {"crops[0]": {}})
+    args = ["--config", str(project / "litschema.yaml"), "validate"]
+
+    sound = runner.invoke(cli.app, args)
+    assert sound.exit_code == 0, sound.output
+    assert "1/1 curated files sound" in sound.output
+
+    curated = article / "curated.json"
+    data = json.loads(curated.read_text())
+    (key,) = data["elements"]
+    data["elements"][key]["origins"][0]["path"] = "crops[7]"
+    curated.write_text(json.dumps(data))
+
+    broken = runner.invoke(cli.app, args)
+    assert broken.exit_code == 1
+    assert "crops[7] does not exist" in broken.output
+    assert "0/1 curated files sound" in broken.output

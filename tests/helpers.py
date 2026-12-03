@@ -161,3 +161,20 @@ def make_pdf(path: Path, *, title: str = "Soil carbon study") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(path)
     return path
+
+
+def review_test_run(article_dir: Path, fields: dict, *, run_id: str = TEST_RUN_ID) -> None:
+    """Record review decisions against a test run, one per run path.
+
+    ``{}`` accepts the run's value; an ``override`` corrects, removes or adds.
+    """
+    from types import SimpleNamespace
+
+    from litschema.articles import ArticleFiles
+    from litschema.reviews import upsert_review
+    from litschema.runs import RunFiles
+
+    cfg = SimpleNamespace(article_store_dir=article_dir.parent)
+    run = RunFiles(ArticleFiles(cfg, article_dir.name), run_id)
+    for path, entry in fields.items():
+        upsert_review(run, path, entry)

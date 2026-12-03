@@ -20,8 +20,8 @@ staged artifacts, computes the reproduction hashes, publishes atomically, and
 activates complete non-error runs. Every consumer (verifier, export, validate,
 status) resolves articles through the active run.
 
-Live today also: `runs list` and `runs activate`, and `review.json` inside
-each run directory as the layout below shows.
+Live today also: `runs list` and `runs activate`, and `curated.json` beside
+the runs as the layout below shows.
 
 ## Layout
 
@@ -33,13 +33,13 @@ data/papers/<article-id>/
   figures/
   prepared-text.json
   active-run.json
+  curated.json
   extraction-runs/
     <run-id>/
       agent-extraction.json
       agent-reasoning.json
       run.json
-      review.json
-      schema/
+      grades/
 ```
 
 `ArticleFiles` is the sole article-id-to-path chokepoint. Article IDs and run
@@ -47,16 +47,18 @@ IDs are single path components; empty values, `.`, `..`, `/`, and `\` are
 invalid. A run ID is framework-generated, opaque, path-safe, and unique within
 its article. Consumers must not derive meaning from its text.
 
-Article-root `agent-extraction.json`, `agent-reasoning.json`, and `review.json`
-are not canonical. Pre-release corpora are rewritten into the run layout by
-their owning repository; the framework does not read both layouts.
+Article-root `agent-extraction.json` and `agent-reasoning.json` are not
+canonical, and neither is a `review.json` inside a run. Pre-release corpora
+are rewritten by their owning repository; the framework does not read both
+layouts.
 
 ## Run boundary and immutability
 
 A published run directory is a complete extraction attempt. The extraction,
-reasoning, and `run.json` payload never change after publication. `review.json`
-is the only mutable file inside a run because it records later human review of
-that immutable payload. Writes to `review.json` remain atomic.
+reasoning, and `run.json` payload never change after publication. Human
+review lives outside the runs, in the article's `curated.json`
+(`specs/reviews/spec.md`), which is the only file a person's decision
+changes. Writes to it are atomic.
 
 An attempt is prepared outside its final run path and published atomically only
 after its required artifacts are present. Failed extraction attempts may be

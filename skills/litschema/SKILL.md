@@ -136,8 +136,12 @@ These hold even if the user insists. Each protects the claim that every value
 traces to its source and to a person who checked it.
 
 - **Never hand-edit a published run** (extraction, reasoning, `run.json`,
-  grades, `review.json`). Corrections go in the review app, which records them
-  as overrides; new values come from re-extracting.
+  grades). Corrections go in the review app; new values come from
+  re-extracting.
+- **Never approve a value yourself.** `curated.json` holds what a person
+  approved. Edit it only when the user asks for a specific change, such as
+  renaming a path after a schema change, then run `litschema validate` and
+  report what it says.
 - **Never publish an extraction that failed validation.** Fix it and validate
   again, or record the paper as failed.
 - **Never let a subagent publish, and never name a model you didn't choose**

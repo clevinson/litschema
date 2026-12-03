@@ -8,7 +8,7 @@ import duckdb
 from litschema.config import load_config
 from litschema.explore.loader import build_store
 
-from .helpers import publish_test_run
+from .helpers import publish_test_run, review_test_run
 
 
 def test_loader_reads_per_article_folder_and_review_json(
@@ -39,17 +39,7 @@ def test_loader_reads_per_article_folder_and_review_json(
             "sample_size": 12,
         },
     )
-    from .helpers import TEST_RUN_ID
-
-    (paper_dir / "extraction-runs" / TEST_RUN_ID / "review.json").write_text(
-        json.dumps(
-            {
-                "version": 2,
-                "fields": {"sample_size": {"override": {"op": "replace", "value": 18}}},
-            }
-        )
-        + "\n"
-    )
+    review_test_run(paper_dir, {"sample_size": {"override": {"op": "replace", "value": 18}}})
     (project / "litschema.yaml").write_text(
         'project_root: "."\n'
         'schema_dir: "schema"\n'
