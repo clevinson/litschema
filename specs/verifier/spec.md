@@ -394,6 +394,10 @@ from the server (`band` on each field of `/api/grades`), so the review app and
   <model> · checked by <grader model>".
 - Review order: document order, graded or not. Previous/Next follow the
   table.
+- Flag counter: beside the review progress, the number of unreviewed fields
+  whose grade is medium, low, or can't verify, hidden when there are none.
+  Each click selects the next one in document order, opens its section if
+  collapsed, and wraps after the last.
 - Overview: a sortable Flags column counts medium, low, and can't-verify fields
   in the current grade, with a dash for ungraded documents and `?` when the
   grade file is unreadable. A "Flagged" chip, shown when any document has

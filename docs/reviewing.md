@@ -23,7 +23,9 @@ beside the text. If the text was re-converted after this run was extracted, a
 warning mark beside the Extraction Review heading says so: the cited line
 numbers may be off. The right pane lists the extracted values in document
 order. Each section collapses to a one-line summary of its review status, and
-a section whose fields are all reviewed starts collapsed.
+a section whose fields are all reviewed starts collapsed. When the paper is
+graded, a counter beside the progress shows how many unreviewed values the
+grader flagged. Click it to jump to the next one.
 
 ![Reviewing a paper](assets/audit.png)
 

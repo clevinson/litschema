@@ -105,6 +105,7 @@ prepare them, then extract them on the current schema.
 | Grade | `litschema grade --all`, or `litschema grade <id>` | published runs |
 | Review | `litschema verify` | published runs |
 | Export | `litschema export -f csv -o data.csv --audit-output audit.jsonl` | published runs |
+| Compare runs, or report on values | `litschema export -o data.jsonl --values-output values.csv --all-runs`, then read `values.csv`: one row per value with its run, model, cited lines, basis, grade and review state | published runs |
 | Check where things stand | `litschema status` | nothing |
 | Update skills | `litschema skills install --project --force` | nothing |
 | Change the litschema version | install that version, set `litschema_version` in `litschema.yaml`, then update skills | the user's request |
@@ -121,12 +122,14 @@ State these as facts when a request departs from the order.
   becomes stale, and each paper needs re-extracting to use the new fields.
 - **Batch without a pilot:** a schema problem repeats in every paper and is
   fixed by re-extracting all of them.
-- **Review before grading:** works, but the review app has no flags to put
-  doubtful values first.
+- **Review before grading:** works, but the review app has no flags to point
+  at doubtful values.
 - **Export before review is finished:** the export includes unreviewed
   values; the audit file marks each paper's review status.
-- **Re-extracting a reviewed paper:** the new run becomes active without the
-  reviews. The old run keeps them, and `litschema runs activate` switches back.
+- **Re-extracting a reviewed paper:** the new run becomes active and is
+  compared with the approved values. Approved list elements have no link to
+  the new run, so `export` refuses the paper until they are linked or
+  `litschema runs activate` switches back.
 - **Changing the litschema version:** commands and skills then run under that
   version. The changelog lists breaking changes for the versions in between.
 
@@ -329,8 +332,8 @@ Tell the user, briefly:
   accept / edit / sign-off of what it SAYS.
 - Optional: `litschema grade --all` has a second model check each value
   against its cited lines. It runs through Claude Code or Codex under their
-  own login; `--model` picks a cheaper model. The review app then lists
-  flagged fields first in each paper and counts them on the overview.
+  own login; `--model` picks a cheaper model. The review app then counts
+  flagged fields in each paper and on the overview.
 - When review is done, `litschema export` writes the values with their
   corrections, plus an audit file with each paper's review status.
 - Their dataset lives in `data/papers/<id>/`, in git, reproducible.

@@ -988,6 +988,21 @@ def grade_flow(page, base: str, article: str) -> None:
     check("and the extraction group doesn't",
           "claude-flow-1" not in page.locator("#source-evidence-extractor").inner_text())
 
+    print("\n[jumping through flagged fields]")
+    jump = page.locator("#flag-jump")
+    flagged = page.evaluate("flaggedReviewPaths()")
+    check("the counter shows how many unreviewed fields are flagged",
+          jump.is_visible() and jump.inner_text() == f"{len(flagged)} flagged",
+          jump.inner_text() if jump.is_visible() else "hidden")
+    visited = []
+    for _ in flagged:
+        jump.click()
+        visited.append(page.evaluate("state.selectedPath"))
+    check("each click selects the next flagged field, in document order",
+          visited == flagged, json.dumps(visited)[:90])
+    jump.click()
+    check("and wraps to the first", page.evaluate("state.selectedPath") == flagged[0])
+
     section_flow(page, "measurements[0]")
     multiline_edit_flow(page, "site_name")
 

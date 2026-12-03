@@ -9,11 +9,12 @@ authority for runs, reviews, or schema history.
 ## Implementation status
 
 Live today: `litschema export --format jsonl|csv [--output PATH]
-[--audit-output PATH] [--allow-stale] [--allow-unlinked]`. Data output is the
-all-data view. The audit sidecar is live with the provenance, drift and
-summary keys below, and export refuses stale runs and unlinked elements as
-described under Stale runs and Unlinked elements. Also live: the frozen
-DuckDB store and the `litschema mcp` server and its three tools.
+[--audit-output PATH] [--values-output PATH] [--all-runs] [--allow-stale]
+[--allow-unlinked]`. Data output is the all-data view. The audit sidecar is
+live with the provenance, drift and summary keys below, and export refuses
+stale runs and unlinked elements as described under Stale runs and Unlinked
+elements. The values table is live. Also live: the frozen DuckDB store and
+the `litschema mcp` server and its three tools.
 
 Pending: `--view audited`, so there is no audited-data projection yet.
 
@@ -166,6 +167,27 @@ schema-derived scalar columns and JSON strings for multivalued or class-valued
 slots. An empty CSV cell means the top-level slot is absent. Repeated export
 against unchanged active selections and curated files is byte-deterministic.
 
+## Values table
+
+`--values-output PATH` writes one row per value, in the chosen format, after
+the same refusals as the data output. `--all-runs` covers every published
+non-error run of each included article; without it the table covers the
+active run. `--all-runs` without `--values-output` exits 2.
+
+Columns: `article_id`, `run_id`, `model`, `active`, `path`, `value`, `state`,
+`approved_value`, `basis`, `source_lines`, `note`, `grade_band`,
+`grade_confidence`, `grade_issue`, `reviewer`, `review_note`.
+
+- Rows follow each run's leaves in document order, without the root
+  identifier, then the values a person added.
+- `state` compares that run's value with the curated file: `verified`,
+  `corrected`, `removed`, `added`, or `unreviewed`. `approved_value` holds the
+  approved value of a corrected or added row.
+- `basis`, `source_lines` and `note` come from the run's reasoning, and the
+  grade columns from its current grade. Both resolve the exact path, else the
+  nearest ancestor's entry, as the review app does.
+- A value the store does not hold is `null` in JSONL and empty in CSV.
+
 ## DuckDB and MCP
 
 `.litschema/explore.duckdb` is derived and disposable. The `articles` table
@@ -217,6 +239,9 @@ Implementation coverage must pin:
   to the active run, and unfit entries;
 - deterministic JSONL and CSV, empty top-level cells, summaries, and repeated
   exports;
+- the values table: one row per leaf with evidence resolved through
+  ancestors, each state, added rows, every run under `--all-runs` scored
+  against the same approvals, and refusal of `--all-runs` alone;
 - refusal with exit 2 and no files written when a run's schema hash differs
   from the current schema, export with a warning under `--allow-stale`, a
   warning and no refusal when `article.md` differs from what the run records,

@@ -28,8 +28,9 @@ Re-extracting a paper creates a new run beside the old one; nothing gets
 overwritten. `run.json` records the SHA-256 of the prepared text, the domain
 context, the prompt (skill), and the schema, plus the model, effort, and
 litschema version that produced the run. Publishing refuses if `article.md` no
-longer matches the conversion record. A review belongs to one run, so it can't
-go stale.
+longer matches the conversion record. Your approvals live in the article's
+`curated.json`, outside the runs, so a new run is compared with what you
+approved and a schema change never drops an approved value.
 
 The project can move on from a run: the schema changes, or `article.md` is
 re-converted. litschema reports both: the review app marks the article and

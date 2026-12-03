@@ -424,3 +424,64 @@ def test_validate_checks_curated_files(tmp_path: Path) -> None:
     assert broken.exit_code == 1
     assert "crops[7] does not exist" in broken.output
     assert "0/1 curated files sound" in broken.output
+
+
+def test_values_output_has_one_row_per_value_with_evidence_and_state(tmp_path: Path) -> None:
+    from .helpers import publish_test_run, review_test_run
+
+    project = _project(tmp_path)
+    record = {"article_id": "a", "study_type": "field_trial", "sample_size": 12,
+              "crops": ["maize", "wheat"]}
+    reasoning = {"fields": [
+        {"path": ".study_type", "source_lines": "L3", "basis": "stated"},
+        {"path": "crops", "source_lines": "L9", "basis": "inferred", "note": "from the title"},
+    ]}
+    article = project / "data" / "papers" / "a"
+    article.mkdir(parents=True)
+    (article / "article-metadata.json").write_text(json.dumps({"id": "a"}))
+    publish_test_run(article, record, reasoning=reasoning)
+    review_test_run(article, {
+        "study_type": {},
+        "sample_size": {"override": {"op": "replace", "value": 18}, "note": "table 1"},
+        "crops[1]": {"override": {"op": "remove"}},
+        "crops[2]": {"override": {"op": "add", "value": "rice"}},
+    })
+    second = "01TESTRUN0000000000000000B"
+    publish_test_run(article, {**record, "sample_size": 18}, run_id=second, activate=False)
+    values = tmp_path / "values.jsonl"
+    args = ["--config", str(project / "litschema.yaml"), "export",
+            "--output", str(tmp_path / "out.jsonl"), "--values-output", str(values)]
+
+    result = runner.invoke(cli.app, args)
+
+    assert result.exit_code == 0, result.output
+    rows = {r["path"]: r for r in map(json.loads, values.read_text().splitlines())}
+    assert list(rows) == ["study_type", "sample_size", "crops[0]", "crops[1]", "crops[2]"]
+    assert rows["study_type"] | {"run_id": None, "model": None} == {
+        "article_id": "a", "run_id": None, "model": None, "active": True,
+        "path": "study_type", "value": "field_trial", "state": "verified",
+        "approved_value": None, "basis": "stated", "source_lines": "L3", "note": None,
+        "grade_band": None, "grade_confidence": None, "grade_issue": None,
+        "reviewer": None, "review_note": None,
+    }
+    assert (rows["sample_size"]["state"], rows["sample_size"]["approved_value"]) == ("corrected", 18)
+    assert rows["sample_size"]["review_note"] == "table 1"
+    assert rows["crops[0]"]["state"] == "unreviewed"
+    # Evidence cited on the list reaches each member.
+    assert rows["crops[0]"]["basis"] == "inferred"
+    assert rows["crops[1]"]["state"] == "removed"
+    assert (rows["crops[2]"]["state"], rows["crops[2]"]["approved_value"]) == ("added", "rice")
+
+    # Every run, scored against the same approvals.
+    result = runner.invoke(cli.app, [*args, "--all-runs", "--format", "csv"])
+    assert result.exit_code == 0, result.output
+    table = list(csv.DictReader(io.StringIO(values.read_text())))
+    by_run = {(r["run_id"], r["path"]): r for r in table}
+    assert by_run[(second, "sample_size")]["state"] == "verified"
+    assert by_run[(second, "sample_size")]["active"] == "false"
+    assert by_run[(second, "study_type")]["state"] == "verified"
+    assert len({r["run_id"] for r in table}) == 2
+
+    alone = runner.invoke(cli.app, ["--config", str(project / "litschema.yaml"), "export", "--all-runs"])
+    assert alone.exit_code == 2
+    assert "--all-runs needs --values-output" in alone.output
