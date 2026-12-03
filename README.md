@@ -50,7 +50,7 @@ One folder per paper, in plain JSON you can diff in git:
 data/papers/<article-id>/
   article-metadata.json        identity and bibliographic metadata
   prepared-text.json           how the PDF was converted, hashed
-  curated.json                 the values you approved
+  curated.json                 your approvals, corrections, removals, additions
   extraction-runs/<run-id>/
     agent-extraction.json      the values, valid against your schema
     agent-reasoning.json       per value: cited lines, basis, note

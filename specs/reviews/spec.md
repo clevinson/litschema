@@ -14,8 +14,8 @@ and the effective document that other commands read.
    state, progress and exported data from the two and never stores them.
 2. **Only a person's decision changes the file.** Publishing a run, changing
    the schema, grading and upgrading litschema never write it. A coding agent
-   may edit it when a person asks for a specific change. A grade never counts
-   as approval.
+   may edit it when a person asks for a specific change. When a person asks,
+   litschema may fill in a missing reviewer. A grade never counts as approval.
 3. **One base run.** litschema never guesses that values in two runs are the
    same.
 4. **Git is the history.** The file holds current state only.
@@ -33,6 +33,7 @@ Not built:
 - moving a review to another run;
 - matching records between runs;
 - scoring other runs against a review;
+- clearing a whole review in one step;
 - choosing one extraction for the whole project;
 - adding or removing a whole record in the review app. The review endpoint
   can do both;
@@ -91,7 +92,9 @@ path. It deletes a file with no decisions.
   Other runs are view only. The server refuses a decision on one with 409 and
   changes nothing.
 - WHEN the last decision is undone, THEN the file is deleted, and the next
-  decision picks a base run again.
+  decision picks a base run again. The base run must be active for a person to
+  undo decisions in the review app. Undoing them all deletes the review, so
+  commit the file to git first.
 
 Publishing or activating a run never changes the base run
 (`specs/article-store/spec.md`).
@@ -116,7 +119,9 @@ Publishing or activating a run never changes the base run
   another.
 - Accepting a section or a list accepts every leaf beneath it that has no
   decision yet. Corrections and removals inside it stay.
-- Clearing an object clears each value in it and removes each list item in it.
+- Clearing an object clears each value in it and removes each list item in it,
+  records included. A removed record goes whole. Added items and filled fields
+  inside the object are deleted.
 - Removing a list item deletes the decisions beneath it. A removed item must
   be restored before it can be reviewed.
 - Nothing beneath an added record is reviewed on its own.
@@ -187,8 +192,8 @@ litschema reads the curated file through the current schema.
   shows the count.
 
 Export still refuses a run extracted against an older schema unless you pass
-`--allow-stale` (`specs/explore/spec.md`). The values table still shows
-approved values that no longer fit.
+`--allow-stale` (`specs/explore/spec.md`). The values table leaves the same
+values out.
 
 ## Validation
 
@@ -203,6 +208,7 @@ approved values that no longer fit.
   from one of its objects;
 - that each `removed` path names a list item in the base run;
 - that each `added` list is a list, `null` or missing in the base run;
+- that a `null` list is not both approved as empty and given items;
 - that nothing sits at or beneath a removed item.
 
 A broken file makes it exit 1. Values that no longer fit the schema are
@@ -222,6 +228,7 @@ or is an error marker.
   `runs list` exits 1 at the end.
 - Publishing a run of that article does not activate it.
 - litschema never rewrites it.
+- Removing the file deletes the review, so commit it to git first.
 
 ## User surface
 
@@ -245,7 +252,8 @@ rule here is a 400.
 
 ## Invariants
 
-- litschema writes the curated file only to record a person's decision.
+- litschema writes the curated file only to record a person's decision, or to
+  fill in a missing reviewer when a person asks.
 - A curated file has one base run, and every `source` equals it.
 - Only the base run can be reviewed.
 - A schema change, a new run or an upgrade never drops an approved value.

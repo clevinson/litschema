@@ -45,8 +45,9 @@ Press `Esc` to go back to the overview.
 ### Lists and missing values
 
 Each item in a simple list, such as words or numbers, has its own checkmark.
-The checkmark beside the list's name accepts what is left and keeps your
-corrections. Checking the last item means nothing is missing from the list.
+In a list of two or more items, the checkmark beside its name accepts what is
+left and keeps your corrections. Checking the last item means nothing is
+missing from the list.
 
 A removed item stays crossed out, and you can restore it. Press **Add item** to
 add to a simple list, or **Add field** to fill in a simple field the run left
@@ -59,10 +60,12 @@ empty list, or a field the run left out, as truly empty.
 
 Your first decision on a paper ties its review to that run. If another run is
 active, the page is view only and shows the `litschema runs activate` command
-that brings the reviewed run back. Undo every decision to free the paper for
-another run.
+that brings the reviewed run back. To free the paper for
+another run, make the reviewed run active and undo every decision. Undoing
+them all deletes the review, so commit `curated.json` to git first.
 
 If the paper's `curated.json` is broken, a banner gives the reason and the page
-is view only until you fix or remove the file.
+is view only until you fix or remove the file. Removing it deletes the review,
+so commit the file to git first.
 
 ![Review flow](assets/review.gif)

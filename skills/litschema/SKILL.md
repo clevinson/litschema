@@ -129,7 +129,9 @@ State these as facts when a request departs from the order.
 - **Re-extracting a reviewed paper:** the new run is published but not
   activated. The review and `export` stay on the run that was reviewed. To
   review the new run, the user undoes every decision on the paper in the review
-  app, then you run `litschema runs activate`.
+  app, then you run `litschema runs activate`. Undoing them all deletes the
+  review: have the user commit `curated.json` to git first. The base run must
+  be active while they undo.
 - **Activating another run of a reviewed paper:** the review app shows that run
   view only, and `grade` grades it. `export` still uses the reviewed run.
 - **Changing the litschema version:** commands and skills then run under that
@@ -143,9 +145,9 @@ traces to its source and to a person who checked it.
 - **Never hand-edit a published run** (extraction, reasoning, `run.json`,
   grades). Corrections go in the review app; new values come from
   re-extracting.
-- **Never approve a value yourself.** `curated.json` holds what a person
-  approved. Edit it only when the user asks for a specific change, then run
-  `litschema validate` and report what it says.
+- **Never approve a value yourself.** `curated.json` holds a person's
+  approvals, corrections, removals and additions. Edit it only when the user asks for a specific
+  change, then run `litschema validate` and report what it says.
 - **Never publish an extraction that failed validation.** Fix it and validate
   again, or record the paper as failed.
 - **Never let a subagent publish, and never name a model you didn't choose**

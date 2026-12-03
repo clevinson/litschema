@@ -2947,6 +2947,9 @@ const overrideValue = (ann) =>
 // runs at parse time and reads it, which a `let` further down cannot satisfy.
 let settingsState = { require_reviewer: false, in_git_repo: false, unattributed_reviews: 0 };
 
+const REVIEW_KEEPS_RUN =
+  "The review keeps this run; using a new run means undoing the review first.";
+
 const state = {
   articles: [],
   viewMode: "review",
@@ -3331,14 +3334,21 @@ function renderOverview() {
     // Drift describes the run the progress comes from.
     const driftRun = a.base_run_id && a.base_run_id !== a.active_run_id
       ? `the reviewed run ${escapeHtml(a.base_run_id)}` : "this run";
+    const reviewed = !!a.base_run_id;
+    const schemaAdvice = reviewed
+      ? ` editing is off until the schema matches. ${REVIEW_KEEPS_RUN}`
+      : " editing is off until it is re-extracted.";
+    // A broken review gives no run to advise on.
+    const textAdvice = a.review_error ? "" : reviewed
+      ? ` ${REVIEW_KEEPS_RUN}` : " Re-extract to cite the current text.";
     const driftMark = (drifted
       ? ` <abbr class="ov-drift" title="Schema is out of date: ${driftRun} was extracted` +
         ` against an earlier version of the schema. Verification still works;` +
-        ` editing is disabled until it is re-extracted.">*</abbr>`
+        `${schemaAdvice}">*</abbr>`
       : "") + (a.source_drift
       ? ` <abbr class="ov-drift" title="Text changed: article.md was re-converted or edited` +
         ` after ${driftRun} was extracted, so its line citations may point at other lines.` +
-        ` Re-extract to cite the current text.">†</abbr>`
+        `${textAdvice}">†</abbr>`
       : "");
     const st = articleStatus(a);
     const authors = formatAuthors(a.authors) || a.corporate_author || "";
@@ -6361,6 +6371,8 @@ function renderReviewState(path = state.selectedPath) {
   renderExtractionPanel();
   updateStats();
   updateSelectedFieldBar(path);
+  renderSchemaErrorBanner();
+  renderSourceDriftBanner();
 }
 
 function wireTableEvents(panel) {
@@ -7580,6 +7592,11 @@ function renderRunChip() {
   chip.style.display = "inline";
 }
 
+// The listing's base run is out of date once a decision is saved or undone here.
+function isReviewed() {
+  return state.viewOnly ? !!state.baseRunId : Object.keys(state.annotations).length > 0;
+}
+
 function renderSchemaErrorBanner() {
   // Without this the document looked entirely normal — typed editors and all —
   // for a run the schema no longer describes, and the reviewer found out only
@@ -7594,8 +7611,9 @@ function renderSchemaErrorBanner() {
   el.textContent =
     "\u26a0 This extraction was made with a different schema than the project " +
     "now has, so values here cannot be typed against it. You can still verify " +
-    "what the extractor produced; editing is disabled until the schema matches " +
-    "or the document is re-extracted. " + problem;
+    "what the extractor produced; editing is off until the schema matches" +
+    (isReviewed() ? ". " + REVIEW_KEEPS_RUN : " or the document is re-extracted.") +
+    " " + problem;
   el.style.display = "block";
 }
 
@@ -7606,9 +7624,16 @@ function renderSourceDriftBanner() {
   if (!el) return;
   el.hidden = !state.sourceDrift;
   if (!state.sourceDrift) return;
+  let advice = ".";
+  if (isReviewed()) {
+    advice = ". " + (state.baseRunId && state.baseRunId !== state.currentRunId
+      ? REVIEW_KEEPS_RUN.replace("this run", `run ${state.baseRunId}`) : REVIEW_KEEPS_RUN);
+  } else if (!state.viewOnly) {
+    advice = ", or re-extract.";
+  }
   const text =
     "The article text changed after this extraction, so line citations may " +
-    "be off. Check cited passages against the paper, or re-extract.";
+    "be off. Check cited passages against the paper" + advice;
   el.setAttribute("aria-label", text);
   el.querySelector(".mark-tip").textContent = text;
 }
@@ -7652,6 +7677,7 @@ function applyAnnotationPayload(payload) {
   renderReviewErrorBanner();
   renderViewOnlyNotice();
   renderSchemaErrorBanner();
+  renderSourceDriftBanner();
   renderCurationWarning();
 }
 

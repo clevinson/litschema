@@ -69,8 +69,8 @@ run is the current one.
 
 ## `curated.json`
 
-One file per paper, holding what a person decided. `run` names the base run,
-and every path is a position in that run.
+One file per paper, holding a person's approvals, corrections, removals and
+additions. `run` names the base run, and every path is a position in that run.
 
 ```json
 {

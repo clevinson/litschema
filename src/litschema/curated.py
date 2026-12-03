@@ -294,7 +294,9 @@ def validation_problems(article: ArticleFiles) -> list[str]:
         path = entry["list"]
         if path_resolves(data, path):
             node = resolve(data, path)
-            if node is not None and not isinstance(node, list):
+            if node is None and path in curated.values:
+                problems.append(f"added {path} is also approved as empty in values")
+            elif node is not None and not isinstance(node, list):
                 problems.append(f"added {path} is not a list in the base run")
         elif not _parent_is_object(data, parse_path(path)):
             problems.append(f"added {path} names no list or missing property in the base run")

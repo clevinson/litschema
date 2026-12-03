@@ -1653,6 +1653,43 @@ def values_flow(page, harness: Harness, article: str) -> None:
     schema.write_text(original)
 
 
+KEPT = "undoing the review first"
+
+
+def check_drift_advice(page, harness: Harness, article: str) -> None:
+    """The banners and tooltips follow the review as it starts and ends."""
+    curated = review_bytes(harness, article)
+
+    def texts() -> list[str]:
+        return [page.locator("#schema-error-warning").inner_text(),
+                page.locator("#source-drift-warning").get_attribute("aria-label") or ""]
+
+    def says(reviewed: bool) -> bool:
+        return all((KEPT in t) == reviewed and ("re-extract" in t.lower()) != reviewed for t in texts())
+
+    open_review(page, harness.base, article)
+    check("both banners say the review keeps the run", says(True), str(texts()))
+    write_review(harness, article, None)
+    open_review(page, harness.base, article)
+    check("an unreviewed paper's banners say re-extract", says(False), str(texts()))
+    panel = page.locator("#panel-right")
+    panel.locator('button.field-status[data-path="replicates"]').click()
+    page.wait_for_timeout(700)
+    check("the first decision changes both banners", review_bytes(harness, article) is not None
+          and says(True), str(texts()))
+    page.evaluate("() => { clearAnnotation('replicates'); }")
+    page.wait_for_timeout(700)
+    check("undoing the last one changes them back", review_bytes(harness, article) is None
+          and says(False), str(texts()))
+    page.goto(f"{harness.base}/#/", wait_until="networkidle")
+    page.wait_for_selector("#overview-route", state="visible", timeout=20000)
+    marks = page.locator(f'#overview-rows tr[data-article="{article}"] .ov-drift')
+    titles = [marks.nth(i).get_attribute("title") or "" for i in range(marks.count())]
+    check("an unreviewed paper's tooltips say re-extract", len(titles) == 2
+          and all("re-extract" in t.lower() and KEPT not in t for t in titles), str(titles))
+    write_review(harness, article, curated)
+
+
 def view_only_flow(page, harness: Harness, article: str) -> None:
     print("\n[another run is view only]")
     before = harness.curated(article)
@@ -1699,8 +1736,11 @@ def view_only_flow(page, harness: Harness, article: str) -> None:
     titles = [marks.nth(i).get_attribute("title") or "" for i in range(marks.count())]
     check("the overview names the run its drift describes",
           len(titles) == 2 and all(RUN_A in t for t in titles), str(titles)[:160])
-    run_json.write_text(recorded)
+    check("and says the review keeps it", all(KEPT in t and "re-extract" not in t.lower() for t in titles),
+          str(titles))
     harness.activate(article, RUN_A)
+    check_drift_advice(page, harness, article)
+    run_json.write_text(recorded)
     open_review(page, harness.base, article)
     check("activating the base run brings the review back", not notice.is_visible()
           and "status-verified" in status_class(page, "crops[0]"))

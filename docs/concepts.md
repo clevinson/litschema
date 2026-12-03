@@ -28,7 +28,7 @@ data/papers/<article-id>/
   prepared-text.json           how the PDF was converted, with hashes
   figures/                     images pulled from the PDF
   active-run.json              the run the review app shows
-  curated.json                 the values you approved
+  curated.json                 your approvals, corrections, removals, additions
   extraction-runs/<run-id>/
     agent-extraction.json      the values (valid against your schema)
     agent-reasoning.json       per value: cited lines, basis, note
@@ -66,14 +66,18 @@ Every later decision on that paper belongs to the same run.
 - `export`, `mcp` and the review counts in `status` use the base run. `grade`
   and `runs activate` work on the active run.
 - To review another run, undo every decision on the paper, then run
-  `litschema runs activate`. litschema can't move a review to another run yet.
+  `litschema runs activate`. Undoing them all deletes the review, so commit
+  `curated.json` to git first. The base run must be active while you undo.
+  litschema can't move a review to another run, or clear one in a single step,
+  yet.
 
 If `curated.json` can't be read or its run is missing, litschema blocks that
-paper until you fix or remove the file. `export` stops and names the paper.
+paper until you fix or remove the file. Removing it deletes the review, so
+commit the file to git first. `export` stops and names the paper.
 
 If a schema change means an approved value no longer fits, the value stays in
 `curated.json`. Export leaves the field out, says how many it left out, and
-doesn't use the run's own value instead.
+doesn't use the run's own value instead. The values table leaves it out too.
 
 ## How each value was extracted
 

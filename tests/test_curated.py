@@ -104,6 +104,20 @@ def test_validation_names_each_problem(tmp_path, change, message):
     assert any(message in p for p in validation_problems(run.article))
 
 
+def test_a_null_list_is_not_both_approved_and_added_to(tmp_path):
+    run = make_run(tmp_path, {"article_id": "a", "tags": None})
+    approved = {"tags": {"value": None, "source": TEST_RUN_ID}}
+    added = [{"list": "tags", "value": "x"}]
+    _put(run, values=approved)
+    assert validation_problems(run.article) == []
+    _put(run, added=added)
+    assert validation_problems(run.article) == []
+
+    _put(run, values=approved, added=added)
+
+    assert validation_problems(run.article) == ["added tags is also approved as empty in values"]
+
+
 def test_an_empty_file_is_deleted(tmp_path):
     run = make_run(tmp_path, {"article_id": "a"})
     curated_path(run.article).write_text("{}")

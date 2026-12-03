@@ -39,6 +39,7 @@ from ..grading import FLAG_BANDS, GradeCorruptError, band_counts, current_grade,
 from ..ingest.openalex_harvest import RegistryUnavailableError, sync_article
 from ..review_paths import InvalidReviewPathError, canonical_review_path
 from ..reviews import (
+    REVIEW_KEEPS_RUN,
     UNSET,
     NotBaseRunError,
     ReviewContractError,
@@ -782,8 +783,8 @@ async def put_bibliography(article_id: str, request: Request, cfg: CfgDep):
     """Apply a human edit to the verify header; provenance becomes 'manual'.
 
     Accepts a partial record of BIB_FIELDS. ``null`` clears a field.
-    Header metadata lives in the article manifest — review.json is never
-    touched by header edits (distinct layers; see specs/bib-metadata/spec.md).
+    Header metadata lives in the article manifest; header edits never
+    touch the curated file (distinct layers; see specs/bib-metadata/spec.md).
     """
     body = await request.json()
     if not isinstance(body, dict):
@@ -1091,7 +1092,7 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
     expected = body.get("expected", UNSET)
     # Checked first so schema drift can't hide these refusals.
     try:
-        require_base_run(run)
+        curated = require_base_run(run)
         require_expected(run, field_path, expected)
     except (NotBaseRunError, ReviewCorruptError, StaleItemError) as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -1111,10 +1112,14 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
     if entry.get("override") is not None:
         blocker = _schema_blocker(article_files(cfg, article_id), run)
         if blocker is not None:
+            if curated.run is not None:
+                advice = f"restore the schema to edit again. {REVIEW_KEEPS_RUN.capitalize()}"
+            else:
+                advice = "restore the schema or re-extract to edit again."
             raise HTTPException(
                 409,
                 f"cannot judge this override against the run's schema: {blocker}. "
-                f"Verification still works; restore the schema or re-extract to edit again.",
+                f"Verification still works; {advice}",
             )
 
     try:

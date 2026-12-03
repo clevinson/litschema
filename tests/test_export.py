@@ -526,6 +526,134 @@ def test_allow_stale_leaves_out_and_counts_unfit_values(tmp_path: Path) -> None:
     assert row["sample_size"] == ""
 
 
+@pytest.mark.parametrize("how", ["reviewed", "unreviewed", "both"])
+def test_the_stale_error_gives_each_paper_its_own_fix(tmp_path: Path, how: str) -> None:
+    from .helpers import publish_test_run, review_test_run
+
+    project = _project(tmp_path)
+    for article_id in ("done", "todo"):
+        if how == ("unreviewed" if article_id == "done" else "reviewed"):
+            continue
+        article = _write_article(project, article_id, {"article_id": article_id})
+        publish_test_run(
+            article, {"article_id": article_id, "sample_size": 1}, schema_hash="sha256:older"
+        )
+        if article_id == "done":
+            review_test_run(article, {"sample_size": {}})
+
+    result = _export(project, tmp_path)
+
+    assert result.exit_code == 2
+    assert ("Re-extract todo." in result.output) == (how != "reviewed")
+    assert result.output.count("Re-extract") == (how != "reviewed")
+    kept = "done: the review keeps this run; using a new run means undoing the review first."
+    assert (kept in result.output) == (how != "unreviewed")
+    assert "--allow-stale" in result.output
+
+
+def _reviewed_under_a_new_schema(tmp_path: Path) -> tuple[Path, Path, str]:
+    """One paper with fitting and unfit decisions, its schema, and the old schema text."""
+    from .helpers import review_test_run
+
+    project = _project(tmp_path)
+    schema = project / "schema" / "agriculture_extraction.yaml"
+    original = schema.read_text().replace(
+        "      sample_size:\n", "      country: {}\n      region: {}\n      title: {}\n"
+        "      sites:\n        multivalued: true\n      sample_size:\n", 1
+    )
+    schema.write_text(original)
+    article = _write_article(project, "a", {
+        "article_id": "a", "study_type": "field_trial", "country": "Kenya", "title": "T",
+        "sample_size": 12, "crops": ["maize"], "sites": None, "experiments": [{"soil": {"sand_pct": 4.0}}],
+    })
+    review_test_run(article, {
+        "study_type": {},
+        "country": {},
+        "title": {"override": {"op": "remove"}},
+        "sample_size": {"override": {"op": "replace", "value": 18}},
+        "region": {"override": {"op": "add", "value": "North"}},
+        "crops[0]": {"override": {"op": "remove"}},
+        "crops[1]": {"override": {"op": "add", "value": "rice"}},
+        "sites[0]": {"override": {"op": "add", "value": "plot"}},
+        "experiments[1]": {"override": {"op": "add", "value": {"soil": {"sand_pct": 9.0}}}},
+    }, schema=_schema(project))
+    changed = original.replace("      country: {}\n      region: {}\n      title: {}\n"
+        "      sites:\n        multivalued: true\n", "", 1)
+    changed = changed.replace("      sample_size:\n        range: integer", "      sample_size:\n        range: boolean", 1)
+    changed = changed.replace("      sand_pct:\n        range: float", "      sand_pct:\n        range: boolean", 1)
+    schema.write_text(changed)
+    return project, schema, original
+
+
+def _values(project: Path, tmp_path: Path, *extra: str) -> tuple[str, dict]:
+    values = tmp_path / "values.jsonl"
+    result = runner.invoke(cli.app, [
+        "--config", str(project / "litschema.yaml"), "export", "--output",
+        str(tmp_path / "out.jsonl"), "--values-output", str(values), "--allow-stale", *extra,
+    ])
+    assert result.exit_code == 0, result.output
+    rows = [json.loads(line) for line in values.read_text().splitlines()]
+    return result.output, {(r["run_id"], r["path"]): r for r in rows}
+
+
+def test_the_values_table_leaves_out_values_that_no_longer_fit(tmp_path: Path) -> None:
+    project, _, _ = _reviewed_under_a_new_schema(tmp_path)
+
+    output, rows = _values(project, tmp_path)
+
+    assert {path: r["state"] for (_, path), r in rows.items()} == {
+        "study_type": "verified",
+        "crops[0]": "removed",
+        "crops[1]": "added",
+        "experiments[0].soil.sand_pct": "unreviewed",
+    }
+    assert "unfit: 6 approved value(s)" in output
+
+
+def test_a_removed_item_stays_when_its_field_is_gone(tmp_path: Path) -> None:
+    project, schema, _ = _reviewed_under_a_new_schema(tmp_path)
+    schema.write_text(schema.read_text().replace("      crops:\n", "      plants:\n", 1))
+
+    _, rows = _values(project, tmp_path)
+
+    crops = {path: r["state"] for (_, path), r in rows.items() if path.startswith("crops")}
+    assert crops == {"crops[0]": "removed"}
+
+
+def test_a_value_returns_when_the_schema_changes_back(tmp_path: Path) -> None:
+    project, schema, original = _reviewed_under_a_new_schema(tmp_path)
+    before = _values(project, tmp_path)[1]
+    schema.write_text(original)
+
+    output, rows = _values(project, tmp_path)
+
+    assert len(rows) == len(before) + 6
+    states = {path: (r["state"], r["approved_value"]) for (_, path), r in rows.items()}
+    assert states["country"] == ("verified", None)
+    assert states["title"] == ("corrected", None)
+    assert states["sample_size"] == ("corrected", 18)
+    assert states["region"] == ("added", "North")
+    assert states["sites[0]"] == ("added", "plot")
+    assert states["experiments[1]"] == ("added", {"soil": {"sand_pct": 9.0}})
+    assert "unfit" not in output
+
+
+def test_an_unreviewed_value_is_not_affected(tmp_path: Path) -> None:
+    from .helpers import RUN_B, publish_test_run
+
+    project, _, _ = _reviewed_under_a_new_schema(tmp_path)
+    article = project / "data" / "papers" / "a"
+    publish_test_run(article, {"article_id": "a", "country": "Kenya", "sample_size": 12}, run_id=RUN_B)
+    other = _write_article(project, "b", {"article_id": "b", "country": "Kenya"})
+
+    _, rows = _values(project, tmp_path, "--all-runs")
+
+    assert rows[(RUN_B, "country")]["state"] is None
+    assert rows[(RUN_B, "sample_size")]["value"] == 12
+    assert not (other / "curated.json").exists()
+    assert [r["state"] for (_, p), r in rows.items() if r["article_id"] == "b"] == ["unreviewed"]
+
+
 def _all_rows(project: Path, tmp_path: Path) -> list[dict]:
     values = tmp_path / "values.jsonl"
     result = runner.invoke(

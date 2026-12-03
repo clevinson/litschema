@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .articles import ArticleFiles
@@ -39,6 +40,10 @@ OVERRIDDEN = "overridden"
 UNREVIEWED = "unreviewed"
 
 Parts = tuple[str | int, ...]
+
+
+#: What to tell someone whose reviewed run no longer matches the project.
+REVIEW_KEEPS_RUN = "the review keeps this run; using a new run means undoing the review first."
 
 
 class ReviewContractError(Exception):
@@ -628,6 +633,17 @@ def review_progress(
     }
 
 
+def unfit_paths(run: RunFiles, unfit: Iterable[str]) -> set[str]:
+    """The run path of each of the base run's ``unfit`` entries."""
+    review = _load(run)
+    if review is None:
+        return set()
+    keys = set(unfit)
+    paths = keys & set(review.curated.values)
+    added = enumerate(review.added_paths())
+    return paths | {format_path(parts) for i, parts in added if f"added[{i}]" in keys}
+
+
 def unfit_entries(curated: Curated, schema) -> dict[str, str]:
     """Values that no longer fit the schema, with the reason for each.
 
@@ -663,6 +679,7 @@ def unfit_entries(curated: Curated, schema) -> dict[str, str]:
 
 
 __all__ = [
+    "REVIEW_KEEPS_RUN",
     "Curated",
     "NotBaseRunError",
     "ReviewContractError",
@@ -681,6 +698,7 @@ __all__ = [
     "require_expected",
     "review_progress",
     "unfit_entries",
+    "unfit_paths",
     "unreview_subtree",
     "upsert_review",
     "validation_problems",

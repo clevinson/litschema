@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TextIO
 
 from .bib_metadata import read_bib_metadata
 from .config import LitSchemaConfig
+from .curated import has_curated
 from .explore.loader import ReviewedRecord, _derive_columns, _identifier_slot, iter_reviewed_records
 from .grading import (
     BAND_NAMES,
@@ -28,7 +30,7 @@ from .grading import (
     field_band,
     grade_bands,
 )
-from .reviews import review_progress
+from .reviews import REVIEW_KEEPS_RUN, review_progress
 from .runs import RunDrift, run_drift
 from .schema_resolution import (
     ResolvedExtractionSchema,
@@ -50,6 +52,7 @@ class ExportSummary:
     schema_drift: int = 0
     source_drift: int = 0
     stale_articles: list[str] = field(default_factory=list)
+    stale_reviewed: list[str] = field(default_factory=list)
     unfit_entries: int = 0
     value_rows: int = 0
     audit: list[dict] = field(default_factory=list)
@@ -65,15 +68,21 @@ class StaleRunsError(Exception):
 
     def __init__(self, summary: ExportSummary):
         self.summary = summary
-        shown = ", ".join(summary.stale_articles[:5])
-        more = len(summary.stale_articles) - 5
-        if more > 0:
-            shown += f" and {more} more"
+        reviewed = summary.stale_reviewed
+        unreviewed = [a for a in summary.stale_articles if a not in reviewed]
+        advice = f"Re-extract {_names(unreviewed)}. " if unreviewed else ""
+        if reviewed:
+            advice += f"{_names(reviewed)}: {REVIEW_KEEPS_RUN} "
         super().__init__(
             f"{len(summary.stale_articles)} run(s) extracted against an older "
-            f"schema ({shown}). Re-extract them, or pass --allow-stale to export "
-            f"anyway; --audit-output marks each stale article."
+            f"schema. {advice}--allow-stale exports anyway; --audit-output marks "
+            f"each stale article."
         )
+
+
+def _names(articles: list[str]) -> str:
+    more = len(articles) - 5
+    return ", ".join(articles[:5]) + (f" and {more} more" if more > 0 else "")
 
 
 def export_records(
@@ -115,6 +124,8 @@ def export_records(
             summary.source_drift += 1
         if drift.schema:
             summary.stale_articles.append(item.article_id)
+            if has_curated(item.run.article):
+                summary.stale_reviewed.append(item.article_id)
         summary.unfit_entries += len(item.unfit)
         summary.audit.append(audit)
 
@@ -127,7 +138,7 @@ def export_records(
         rows = [
             row
             for item in items
-            for row in value_rows(item.run, root_id=root_id, all_runs=all_runs)
+            for row in value_rows(item.run, root_id=root_id, all_runs=all_runs, unfit=item.unfit)
         ]
         summary.value_rows = len(rows)
 
@@ -164,16 +175,23 @@ VALUE_COLUMNS = (
 )
 
 
-def value_rows(review, *, root_id: str | None = None, all_runs: bool = False):
+def value_rows(
+    review,
+    *,
+    root_id: str | None = None,
+    all_runs: bool = False,
+    unfit: Iterable[str] = (),
+):
     """One row per value of an article's runs, with its evidence and state.
 
     Covers the review run, or every published run with ``all_runs``. ``state``
     is ``verified``, ``corrected``, ``removed``, ``added`` or ``unreviewed``;
-    None for other runs of a paper whose review has a base run.
+    None for other runs of a paper whose review has a base run. ``unfit`` names
+    entries, as :func:`unfit_entries` does, whose rows are left out.
     """
     from .curated import base_run
     from .review_paths import format_path, leaf_paths, parse_path
-    from .reviews import controlling_entry, read_reviews
+    from .reviews import controlling_entry, read_reviews, unfit_paths
     from .runs import BrokenActiveRunError, active_run_id, is_error_run, iter_run_ids, run_files
 
     article = review.article
@@ -190,6 +208,7 @@ def value_rows(review, *, root_id: str | None = None, all_runs: bool = False):
             continue
         extraction = json.loads(run.extraction.read_text())
         fields = read_reviews(run)
+        left_out = unfit_paths(run, unfit)
         has_state = base is None or base.run_id == run_id
         reasoning = _by_path(_read_json(run.reasoning).get("fields"))
         grade = current_grade(run).grade
@@ -237,7 +256,7 @@ def value_rows(review, *, root_id: str | None = None, all_runs: bool = False):
             if (entry.get("override") or {}).get("op") == "add" and path.endswith("]")
         }
         for path in leaf_paths(extraction):
-            if path == root_id or path in filled_lists:
+            if path == root_id or path in filled_lists or path in left_out:
                 continue
             key, entry = controlling_entry(path, fields)
             value = _resolve(extraction, path)
@@ -255,7 +274,7 @@ def value_rows(review, *, root_id: str | None = None, all_runs: bool = False):
                 yield row(path, value, "corrected", entry, override["value"])
         for path, entry in fields.items():
             override = entry.get("override")
-            if override and override["op"] == "add":
+            if override and override["op"] == "add" and path not in left_out:
                 yield row(path, None, "added", entry, override["value"])
 
 

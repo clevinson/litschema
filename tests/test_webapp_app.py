@@ -935,6 +935,8 @@ def test_overrides_are_refused_when_the_schema_moved_but_verification_is_not(
     assert edit.status_code == 409
     assert "cannot judge this override" in edit.json()["detail"]
 
+    assert "restore the schema or re-extract to edit again" in edit.json()["detail"]
+
     # A removal is judged against the schema too — by whether the slot is an
     # identifier — so it is refused on the same grounds, not waved through.
     removal = client.put(
@@ -988,6 +990,26 @@ def test_unknown_annotation_fields_are_rejected_not_ignored(tmp_path) -> None:
     # Nothing was recorded by either attempt.
     listing = client.get(f"/api/curation/a/{run_id}").json()
     assert listing["annotations"] == []
+
+
+def test_the_drift_refusal_for_a_reviewed_paper_keeps_its_run(tmp_path) -> None:
+    from .helpers import RUN_B, publish_test_run, review_test_run
+
+    cfg = _project_cfg(tmp_path)
+    _write_manifest(cfg, "a", {"id": "a"})
+    paper = cfg.article_store_dir / "a"
+    publish_test_run(paper, {"article_id": "a", "ph": 6.1}, run_id=RUN_B, schema_hash="sha256:older")
+    review_test_run(paper, {"ph": {}}, run_id=RUN_B)
+
+    res = _client(cfg).put(
+        f"/api/curation/a/{RUN_B}",
+        json={"path": "ph", "override": {"op": "replace", "value": "7.2"}},
+    )
+
+    assert res.status_code == 409
+    detail = res.json()["detail"]
+    assert "The review keeps this run; using a new run means undoing the review first." in detail
+    assert "re-extract" not in detail.lower()
 
 
 # ── source text that changed after the run was extracted ─────────────────────

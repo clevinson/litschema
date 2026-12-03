@@ -67,10 +67,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - Each paper's review is one `curated.json`, based on one run. It holds the
   values a person approved, corrected, removed or added, and the run each
   approved value came from. The first decision picks the run. Undoing the last
-  one deletes the file and frees the paper.
+  one deletes the file and frees the paper. The base run must be active to undo
+  in the review app. Commit the file to git first to keep a copy.
 - The review app reviews simple lists item by item. A checkmark beside a list's
-  name accepts what is left. A removed item stays crossed out and can be
-  restored.
+  name accepts what is left, in lists of two or more. A removed item stays
+  crossed out and can be restored.
 - The review app has Add item, for simple lists, and Add field, for simple
   fields the run left out.
 - `litschema validate` checks every curated file and lists approved values
@@ -95,8 +96,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   `export` and `mcp` stop and name the paper. `status` and `runs list` report
   it and continue.
 - A schema change no longer drops approved values from the review. Export
-  leaves out the ones that no longer fit and says how many. The run's own
-  values do not replace them.
+  and the values table leave out the ones that no longer fit, and export says
+  how many. The run's own values do not replace them.
+- For a reviewed paper on an older schema or changed text, `export` and the
+  review app say the review keeps its run, and no longer suggest re-extracting.
+- `litschema validate` reports a `null` list that is both approved as empty and
+  given items.
 - A refused export leaves the earlier output files as they were.
 - Blank corrections are refused. Clearing an object that holds an
   identifier is refused.

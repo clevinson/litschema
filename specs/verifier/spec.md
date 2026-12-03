@@ -255,6 +255,11 @@ schema, so a schema edit that never touched the field in front of a reviewer
 does not strand them mid-audit. The document view disables typed editors and
 says why before the reviewer starts, rather than after an edit fails.
 
+For an unreviewed paper, the drift messages suggest re-extracting. For a
+reviewed paper, the overview tooltips, both drift banners and the 409 say that
+the review keeps this run, and that using a new run means undoing the review
+first.
+
 #### Feedback
 
 A successful review needs no message: the field control moves between
@@ -317,8 +322,8 @@ page reloads the review.
   keeps the typed text.
 - An added value counts as verified on the page, shows no evidence, and can be
   edited or deleted. Clicking its check opens the editor.
-- Add is off when the schema has changed since the run. Delete, restore and
-  the checkmarks still work.
+- Add is off when the schema has changed since the run. Only added values can
+  then be deleted. Restore and the checkmarks still work.
 
 #### Loading and items that move
 

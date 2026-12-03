@@ -55,7 +55,9 @@ against. Export checks every included article before writing anything:
 
 WHEN any included article has schema drift and `--allow-stale` is absent, THEN
 export exits 2 before writing data or audit output, names how many runs and
-which articles, and points at `--allow-stale` and `--audit-output`.
+which articles, and points at `--allow-stale` and `--audit-output`. It says to
+re-extract the unreviewed ones. For a reviewed one it says that the review
+keeps this run, and that using a new run means undoing the review first.
 WHEN `--allow-stale` is given, THEN export writes as usual and prints a warning
 with the count. Re-extracting fixes an unreviewed paper. A reviewed paper
 keeps its base run, so it needs the flag until its review is redone on a new
@@ -123,7 +125,8 @@ remove-only articles are included:
     "experiments[4]": {
       "override": {"op": "add", "value": {"id": "E5", "ph": 7.1}}
     }
-  }
+  },
+  "unfit": {}
 }
 ```
 
@@ -135,7 +138,7 @@ matches; `schema` is `null` for every record an export without `--allow-stale`
 writes. `review` counts leaves as the review app does (`review_progress`, the
 root identifier excluded): `unreviewed` when none are reviewed, `complete` when
 all are, `partial` otherwise. `grade` counts bands from the run's current grade
-(`specs/grading/spec.md`); `flagged` is check + low + cannot_verify. A value
+(`specs/grading/spec.md`); `flagged` is medium + low + cannot_verify. A value
 the store doesn't hold is `null`: no DOI, no recorded model, or no current
 grade. A broken curated file or grade fails the export.
 
@@ -176,8 +179,11 @@ Columns: `article_id`, `run_id`, `model`, `active`, `path`, `value`, `state`,
   Once an article has a review, only its base run's rows have a `state`; it is
   empty for other runs. Without a review, every row is `unreviewed`.
 - `approved_value` holds the approved value of a corrected or added row. It is
-  empty for a cleared value, which reads as `corrected`. Approved values that
-  no longer fit the schema still show here.
+  empty for a cleared value, which reads as `corrected`.
+- An approved, corrected or added value that no longer fits the schema has no
+  row, and the run's own value does not take its place. An added record with
+  one such value inside is left out whole. A removed item keeps its row.
+  Unreviewed values and rows of other runs are not checked.
 - `note` is the extractor's note. `active` says whether the row's run is the
   active run.
 - `basis`, `source_lines` and `note` come from the run's reasoning, and the
@@ -239,8 +245,8 @@ Implementation coverage must pin:
 - deterministic JSONL and CSV, empty top-level cells, summaries, and repeated
   exports;
 - the values table: one row per leaf with evidence resolved through ancestors,
-  each state, added rows, no state off the base run under `--all-runs`, and
-  refusal of `--all-runs` alone;
+  each state, added rows, no row for a value that no longer fits, no state off
+  the base run under `--all-runs`, and refusal of `--all-runs` alone;
 - refusal with exit 2 and no files written when a run's schema hash differs
   from the current schema, export with a warning under `--allow-stale`, a
   warning and no refusal when `article.md` differs from what the run records,

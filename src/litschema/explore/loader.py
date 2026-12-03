@@ -12,7 +12,6 @@ nested structures.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,28 +38,6 @@ class LoadSummary:
     overrides_applied: int
     article_columns: list[tuple[str, str]]  # (column_name, sql_type)
     db_path: Path
-
-
-# ── Review-override application (review.json, one entry per field) ────────
-
-
-_PATH_SEG = re.compile(r"(?:^|\.)([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]")
-
-
-def _parse_path(path: str) -> list[str | int]:
-    """Parse `a.b[2].c` (or legacy `.a.b[2].c`) into ['a', 'b', 2, 'c']."""
-    segs: list[str | int] = []
-    for m in _PATH_SEG.finditer(path):
-        if m.group(1) is not None:
-            segs.append(m.group(1))
-        else:
-            segs.append(int(m.group(2)))
-    return segs
-
-
-#: Reviewer sentinel meaning "this field should not exist" (see
-#: specs/reviews/spec.md) — applied as a field removal, never as a value.
-REMOVE_SENTINEL = "__remove__"
 
 
 # ── Schema-driven column-shape derivation ──────────────────────────────────
