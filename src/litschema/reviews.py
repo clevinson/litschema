@@ -131,12 +131,18 @@ def _load(run: RunFiles) -> _Review | None:
     return _Review(curated, json.loads(run.extraction.read_text()))
 
 
-def _load_for_write(run: RunFiles) -> _Review:
+def require_base_run(run: RunFiles) -> Curated:
+    """The paper's curated file, refusing a run it isn't based on."""
     curated = _checked_curated(run.article)
     if curated.run not in (None, run.run_id):
         raise NotBaseRunError(
             f"this paper's review is based on run {curated.run}, so run {run.run_id} is view only"
         )
+    return curated
+
+
+def _load_for_write(run: RunFiles) -> _Review:
+    curated = require_base_run(run)
     if not run.run_json.is_file() or is_error_run(run):
         raise ReviewContractError(f"{run.run_id} is not a published run with data to review")
     curated.run = run.run_id
@@ -618,6 +624,7 @@ __all__ = [
     "effective_state",
     "read_curated",
     "read_reviews",
+    "require_base_run",
     "review_progress",
     "unfit_entries",
     "unreview_subtree",

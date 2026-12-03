@@ -11,6 +11,7 @@ import re
 import urllib.error
 import urllib.request
 import webbrowser
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -33,19 +34,26 @@ from ..bib_metadata import (
     update_bib_metadata,
 )
 from ..config import LitSchemaConfig
+from ..curated import base_run, has_curated, read_curated
 from ..grading import FLAG_BANDS, GradeCorruptError, band_counts, current_grade, with_bands
 from ..ingest.openalex_harvest import RegistryUnavailableError, sync_article
 from ..review_paths import InvalidReviewPathError, canonical_review_path
 from ..reviews import (
+    NotBaseRunError,
     ReviewContractError,
     ReviewCorruptError,
+    decision_entries,
     effective_state,
     read_reviews,
+    require_base_run,
     review_progress,
+    unfit_entries,
     unreview_subtree,
     upsert_review,
+    validation_problems,
 )
-from ..schema_resolution import resolve_extraction_schema
+from ..runs import RunFiles
+from ..schema_resolution import resolve_extraction_schema, root_identifier_path
 from .render import render_blocks
 from .search import strip_references
 
@@ -133,11 +141,39 @@ def _annotation(path: str, entry: dict) -> dict:
     annotation: dict = {"path": path, "state": "overridden" if entry.get("override") else "verified"}
     if entry.get("override") is not None:
         annotation["override"] = entry["override"]
-    if entry.get("note") is not None:
-        annotation["note"] = entry["note"]
     if entry.get("reviewer") is not None:
         annotation["reviewer"] = entry["reviewer"]
     return annotation
+
+
+@dataclass
+class _ReviewBasis:
+    """The run a paper's review is based on, if any, and why it can't be used."""
+
+    run: RunFiles | None = None
+    error: str | None = None
+
+    def view_only(self, run_id: str | None) -> bool:
+        if self.error is not None:
+            return True
+        return self.run is not None and self.run.run_id != run_id
+
+    def summary(self, run_id: str | None) -> dict:
+        return {
+            "base_run_id": self.run.run_id if self.run else None,
+            "view_only": self.view_only(run_id),
+        }
+
+
+def _review_basis(files: ArticleFiles) -> _ReviewBasis:
+    if not has_curated(files):
+        return _ReviewBasis()
+    try:
+        run = base_run(files)
+    except ReviewCorruptError as exc:
+        return _ReviewBasis(error=str(exc))
+    problems = validation_problems(files)
+    return _ReviewBasis(run, problems[0] if problems else None)
 
 
 def _require_run(cfg: LitSchemaConfig, article_id: str, run_id: str):
@@ -270,16 +306,12 @@ def _grade_summary(run) -> tuple[dict | None, str | None]:
 
 def _count_unattributed(cfg: LitSchemaConfig) -> int:
     """Review decisions carrying no reviewer, across every article."""
-    from ..articles import iter_metadata_paths
-    from ..reviews import ReviewCorruptError, decision_entries, read_curated
-
     total = 0
     for metadata_path in iter_metadata_paths(cfg):
         files = article_files(cfg, metadata_path.parent.name)
-        try:
-            entries = decision_entries(read_curated(files))
-        except ReviewCorruptError:
+        if validation_problems(files):
             continue
+        entries = decision_entries(read_curated(files))
         total += sum(1 for entry in entries if not entry.get("reviewer"))
     return total
 
@@ -396,8 +428,6 @@ def _identifier_paths(files: ArticleFiles, run) -> set[str]:
 
     Excludes nothing when the schema cannot be resolved.
     """
-    from ..schema_resolution import root_identifier_path
-
     try:
         resolved = resolve_extraction_schema(files.cfg)
     except Exception:
@@ -406,8 +436,10 @@ def _identifier_paths(files: ArticleFiles, run) -> set[str]:
     return {path} if path else set()
 
 
-def _article_progress(files: ArticleFiles, run) -> dict:
+def _article_progress(files: ArticleFiles, run, *, review_error: str | None = None) -> dict:
     """Review progress for one already-resolved run.
+
+    ``review_error`` says why the review can't be read, which nulls the counts.
 
     `specs/reviews/spec.md` owns effective state; this only aggregates. A
     corrupt review file nulls the counts rather than reporting them as zero —
@@ -428,7 +460,7 @@ def _article_progress(files: ArticleFiles, run) -> dict:
         "source_drift": None,
     }
     reported = ("review_error", "schema_error", "schema_drift", "source_drift")
-    if run is None:
+    if run is None and review_error is None:
         return empty
 
     def unknown(key: str, message: str, **extra) -> dict:
@@ -444,6 +476,9 @@ def _article_progress(files: ArticleFiles, run) -> dict:
             **extra,
         }
 
+    if run is None:
+        return unknown("review_error", review_error)
+
     from ..runs import source_drift as _source_drift
 
     # Source drift is reported whatever else is wrong: a reviewer reading
@@ -451,7 +486,13 @@ def _article_progress(files: ArticleFiles, run) -> dict:
     source_drift = _source_drift(files, run)
     schema_error, schema_drift = _schema_status(files, run)
     if schema_error is not None:
-        return unknown("schema_error", schema_error, source_drift=source_drift)
+        return unknown(
+            "schema_error", schema_error, review_error=review_error, source_drift=source_drift
+        )
+    if review_error is not None:
+        return unknown(
+            "review_error", review_error, schema_drift=schema_drift, source_drift=source_drift
+        )
     # Drift is reported alongside real counts, not instead of them. The run is
     # fully readable; only editing it is gated, and that gate lives on the
     # write path where the risk actually is.
@@ -496,8 +537,9 @@ def _enum_permissible_values(sv: SchemaView, enum_name: str) -> list[dict]:
 
 
 def _schema_field_metadata(cfg: LitSchemaConfig) -> dict:
-    """Return enum metadata keyed by verifier path pattern.
+    """Return editor metadata keyed by verifier path pattern.
 
+    ``classes`` lists each object's simple fields, keyed the same way.
     Multivalued path components use [] so the frontend can normalize
     concrete paths such as experiments[0].treatments[1].type.
     """
@@ -507,14 +549,19 @@ def _schema_field_metadata(cfg: LitSchemaConfig) -> dict:
     classes = set(sv.all_classes())
     enums = set(sv.all_enums())
     fields: dict[str, dict] = {}
+    simple_fields: dict[str, list[str]] = {}
+    root_identifier = root_identifier_path(sv, root_class)
 
     def walk(class_name: str, base_path: str = "", stack: tuple[str, ...] = ()) -> None:
         if class_name in stack:
             return
+        simple = simple_fields.setdefault(base_path, [])
         for slot in sv.class_induced_slots(class_name):
             slot_path = f"{base_path}.{slot.name}" if base_path else slot.name
             path_pattern = f"{slot_path}[]" if slot.multivalued else slot_path
             slot_range = slot.range
+            if slot_range not in classes and slot_path != root_identifier:
+                simple.append(slot.name)
             if slot_range in enums:
                 fields[path_pattern] = {
                     "kind": "enum",
@@ -536,7 +583,7 @@ def _schema_field_metadata(cfg: LitSchemaConfig) -> dict:
                 }
 
     walk(root_class)
-    return {"root_class": root_class, "fields": fields}
+    return {"root_class": root_class, "fields": fields, "classes": simple_fields}
 
 
 def _normalize_orcid_id(orcid_id: str) -> str:
@@ -622,6 +669,13 @@ async def list_articles(cfg: CfgDep):
         except _Broken as exc:
             run, run_error = None, str(exc)
 
+        # Progress describes the base run; a broken pointer can't hide it.
+        basis = _review_basis(files)
+        progress = _article_progress(files, basis.run or run, review_error=basis.error)
+        if run_error and basis.run is None and basis.error is None:
+            progress["review_error"] = run_error
+        entry.update({**progress, **basis.summary(run.run_id if run else None)})
+
         data = None if run is None else _read_valid_extraction(files, run)
         if data is None:
             entry.update(
@@ -633,16 +687,10 @@ async def list_articles(cfg: CfgDep):
                     "active_run": None,
                     "grade": None,
                     "grade_error": None,
-                    **(
-                        {**_article_progress(files, None), "review_error": run_error}
-                        if run_error
-                        else _article_progress(files, run)
-                    ),
                 }
             )
         else:
             setups = data.get("experimental_setups") or []
-            progress = _article_progress(files, run)
             run_summary = _run_summary_for(run)
             grade, grade_error = _grade_summary(run)
             entry.update(
@@ -657,7 +705,6 @@ async def list_articles(cfg: CfgDep):
                     "n_setups": len(setups),
                     "active_run_id": (run_summary or {}).get("run_id"),
                     "active_run": run_summary,
-                    **progress,
                 }
             )
         articles.append(entry)
@@ -950,8 +997,6 @@ async def backfill_reviewer(request: Request, cfg: CfgDep):
     Only entries with no reviewer are touched. Corrupt curated files are
     skipped, not rewritten.
     """
-    from ..articles import iter_metadata_paths
-    from ..reviews import ReviewCorruptError
     from ..reviews import backfill_reviewer as backfill_article
 
     body = await request.json()
@@ -973,35 +1018,27 @@ async def backfill_reviewer(request: Request, cfg: CfgDep):
 
 @app.get("/api/curation/{article_id}/{run_id}")
 async def get_annotations(article_id: str, run_id: str, cfg: CfgDep):
-    """The curated decisions as they apply to one explicit run.
+    """The paper's review as it applies to one explicit run.
 
-    ``unlinked`` lists approved list elements from other runs that this run
-    has no link to. ``unfit`` maps curated entries that no longer fit the
-    schema to the reason.
+    A run other than the base has no decisions and is view only. ``unfit`` maps
+    decisions that no longer fit the schema to the reason.
     """
-    from ..reviews import read_curated, unfit_entries, unlinked_elements
-
     run = _require_run(cfg, article_id, run_id)
-    try:
+    basis = _review_basis(run.article)
+    annotations, unfit = None, {}
+    if basis.error is None:
         fields = read_reviews(run)
-        unlinked = unlinked_elements(run)
+        annotations = [_annotation(path, entry) for path, entry in sorted(fields.items())]
         schema = _resolved_schema(cfg)
-        unfit = unfit_entries(read_curated(run.article), schema) if schema else {}
-    except ReviewCorruptError as exc:
-        # Never a silent empty: "no reviews" and "reviews unreadable" differ.
-        return {
-            "article_id": article_id,
-            "run_id": run_id,
-            "annotations": None,
-            "review_error": str(exc),
-        }
+        if schema and not basis.view_only(run_id):
+            unfit = unfit_entries(read_curated(run.article), schema)
     return {
         "article_id": article_id,
         "run_id": run_id,
-        "annotations": [_annotation(path, entry) for path, entry in sorted(fields.items())],
-        "unlinked": unlinked,
+        "annotations": annotations,
         "unfit": unfit,
-        "review_error": None,
+        "review_error": basis.error,
+        **basis.summary(run_id),
     }
 
 
@@ -1016,7 +1053,7 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
     # like `override_value` otherwise fell through to an entry with no override
     # at all — recording "the extractor got this right" for a value the caller
     # was trying to correct. Silence is the worst possible answer here.
-    unknown = sorted(set(body) - {"path", "override", "note", "reviewer"})
+    unknown = sorted(set(body) - {"path", "override", "reviewer"})
     if unknown:
         raise HTTPException(400, f"unknown fields: {', '.join(unknown)}")
 
@@ -1033,9 +1070,6 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
         if unknown_override:
             raise HTTPException(400, f"unknown override fields: {', '.join(unknown_override)}")
         entry["override"] = override
-    note = body.get("note")
-    if note:
-        entry["note"] = str(note)
     # Attribution is optional: a lone reviewer gains nothing from asserting who
     # they are. When supplied it is normalized so the stored form is canonical.
     reviewer = body.get("reviewer")
@@ -1049,6 +1083,12 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
             "this project requires a reviewer on every review "
             f"(set {REQUIRE_REVIEWER_KEY}: false in litschema.yaml to change that)",
         )
+
+    # Checked first so schema drift can't hide the base-run refusal.
+    try:
+        require_base_run(run)
+    except (NotBaseRunError, ReviewCorruptError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
     # Any override is judged against the schema: a value by its slot type, a
     # removal by whether that slot is an identifier. Neither is safe once the
@@ -1072,12 +1112,10 @@ async def put_annotation(article_id: str, run_id: str, request: Request, cfg: Cf
     try:
         fields = upsert_review(run, field_path, entry, schema=schema)
         key = canonical_review_path(field_path)
-    except InvalidReviewPathError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except ReviewContractError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except ReviewCorruptError as exc:
+    except (NotBaseRunError, ReviewCorruptError) as exc:
         raise HTTPException(409, str(exc)) from exc
+    except (InvalidReviewPathError, ReviewContractError) as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {
         "annotation": _annotation(key, fields[key]) if key in fields else None,
         "state": effective_state(key, fields),
@@ -1090,25 +1128,17 @@ async def delete_annotation(
     run_id: str,
     field_path: str,
     cfg: CfgDep,
-    discard_note: bool = False,
 ):
-    """Unreview the whole subtree at ``field_path``.
-
-    Pass ``?discard_note=true`` to confirm discarding a note carried by a
-    covering ancestor — the one case where unreviewing destroys prose a human
-    wrote, so it is never implicit.
-    """
+    """Unreview the whole subtree at ``field_path``."""
     run = _require_run(cfg, article_id, run_id)
     if not field_path.strip("."):
         raise HTTPException(400, "field path is required")
     try:
-        unreview_subtree(run, field_path, discard_note=discard_note)
-    except InvalidReviewPathError as exc:
+        unreview_subtree(run, field_path)
+    except (NotBaseRunError, ReviewCorruptError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (InvalidReviewPathError, ReviewContractError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    except ReviewContractError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ReviewCorruptError as exc:
-        raise HTTPException(409, str(exc)) from exc
     return {"unreviewed": canonical_review_path(field_path)}
 
 

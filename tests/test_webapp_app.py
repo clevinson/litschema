@@ -562,7 +562,7 @@ def test_annotation_round_trip_is_run_explicit(tmp_path) -> None:
 
     put = client.put(
         f"/api/curation/a/{run_id}",
-        json={"path": "ph", "override": {"op": "replace", "value": 6.5}, "note": "table 2"},
+        json={"path": "ph", "override": {"op": "replace", "value": 6.5}},
     )
     assert put.status_code == 200, put.text
     assert put.json()["state"] == "overridden"
@@ -571,8 +571,7 @@ def test_annotation_round_trip_is_run_explicit(tmp_path) -> None:
     assert got["run_id"] == run_id
     assert got["review_error"] is None
     assert got["annotations"] == [
-        {"path": "ph", "state": "overridden", "override": {"op": "replace", "value": 6.5},
-         "note": "table 2"}
+        {"path": "ph", "state": "overridden", "override": {"op": "replace", "value": 6.5}}
     ]
 
 
@@ -620,33 +619,6 @@ def test_annotation_rejects_contract_violations_with_400(tmp_path) -> None:
     assert malformed.status_code == 400
 
 
-def test_a_second_run_reads_the_same_approvals_and_reports_unlinked_elements(tmp_path) -> None:
-    from .helpers import publish_test_run
-
-    cfg = _project_cfg(tmp_path)
-    data = {"article_id": "a", "title": "T", "ph": 6.1, "items": [{"v": 1}]}
-    first = _article_with_run(cfg, extraction=data)
-    client = _client(cfg)
-    client.put(f"/api/curation/a/{first}", json={"path": "title"})
-    client.put(f"/api/curation/a/{first}", json={"path": "items[0].v"})
-    second = "01TESTRUN0000000000000000B"
-    publish_test_run(
-        cfg.article_store_dir / "a", {**data, "ph": 7.0, "title": "Other"}, run_id=second
-    )
-
-    got = client.get(f"/api/curation/a/{second}").json()
-
-    # The approval made against the first run corrects the second run's value.
-    assert got["annotations"] == [
-        {"path": "title", "state": "overridden", "override": {"op": "replace", "value": "T"}}
-    ]
-    assert len(got["unlinked"]) == 1 and got["unlinked"][0].startswith("items[")
-    # The test schema has no `items` slot, so those approvals no longer fit it.
-    assert len(got["unfit"]) == 2
-    assert all("not a property" in reason for reason in got["unfit"].values())
-    assert client.get(f"/api/curation/a/{first}").json()["unlinked"] == []
-
-
 def test_corrupt_review_is_explicit_never_an_empty_list(tmp_path) -> None:
     cfg = _project_cfg(tmp_path)
     run_id = _article_with_run(cfg)
@@ -663,32 +635,21 @@ def test_corrupt_review_is_explicit_never_an_empty_list(tmp_path) -> None:
     assert curated.read_text() == "{not json"  # never destroyed
 
 
-def test_delete_unreviews_the_subtree_and_gates_note_discard(tmp_path) -> None:
+def test_delete_unreviews_the_subtree(tmp_path) -> None:
     cfg = _project_cfg(tmp_path)
-    run_id = _article_with_run(
-        cfg, extraction={"article_id": "a", "exp": {"x": 1, "y": 2}}
-    )
+    run_id = _article_with_run(cfg, extraction={"article_id": "a", "exp": {"x": 1, "y": 2}})
     client = _client(cfg)
     client.put(f"/api/curation/a/{run_id}", json={"path": "exp"})
-    client.put(f"/api/curation/a/{run_id}", json={"path": "exp.x", "note": "checked"})
 
     # Accepting a container writes one entry per leaf.
     paths = {a["path"] for a in client.get(f"/api/curation/a/{run_id}").json()["annotations"]}
     assert paths == {"exp.x", "exp.y"}
 
-    blocked = client.delete(f"/api/curation/a/{run_id}/exp")
-    assert blocked.status_code == 409
-    assert "confirm" in blocked.text
-
-    # Clearing the noted value itself needs no confirmation.
-    ok = client.delete(f"/api/curation/a/{run_id}/exp.x")
-    assert ok.status_code == 200
+    assert client.delete(f"/api/curation/a/{run_id}/exp.x").status_code == 200
     paths = {a["path"] for a in client.get(f"/api/curation/a/{run_id}").json()["annotations"]}
     assert paths == {"exp.y"}
 
-    client.put(f"/api/curation/a/{run_id}", json={"path": "exp.x", "note": "checked"})
-    ok = client.delete(f"/api/curation/a/{run_id}/exp?discard_note=true")
-    assert ok.status_code == 200
+    assert client.delete(f"/api/curation/a/{run_id}/exp").status_code == 200
     assert client.get(f"/api/curation/a/{run_id}").json()["annotations"] == []
 
 
@@ -1080,3 +1041,283 @@ def test_source_drift_is_null_without_a_run_or_without_text(tmp_path) -> None:
     assert entries["no-run"]["source_drift"] is None
     assert entries["no-text"]["source_drift"] is None
     assert client.get("/api/rendered/no-run").json()["source_drift"] is None
+
+
+# ── one base run per review ──────────────────────────────────────────────────
+
+_DATA = {"article_id": "a", "title": "T", "ph": 6.1}
+
+
+def _base_and_other(cfg) -> tuple[str, str, Path]:
+    """A review based on run A, with run B active. Returns both IDs and the file."""
+    from .helpers import review_test_run
+
+    _write_manifest(cfg, "a", {"id": "a"})
+    paper = cfg.article_store_dir / "a"
+    a = _write_extraction(cfg, "a", _DATA)
+    review_test_run(paper, {"title": {}}, run_id=a)
+    b = _write_extraction(cfg, "a", {**_DATA, "ph": 7.0})
+    return a, b, paper / "curated.json"
+
+
+def _listing_entry(client, article_id: str = "a") -> dict:
+    res = client.get("/api/articles")
+    assert res.status_code == 200, res.text
+    return {x["article_id"]: x for x in res.json()["articles"]}[article_id]
+
+
+def test_decisions_off_the_base_are_refused(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    a, b, curated = _base_and_other(cfg)
+    before = curated.read_bytes()
+    client = _client(cfg)
+
+    put = client.put(f"/api/curation/a/{b}", json={"path": "ph"})
+    delete = client.delete(f"/api/curation/a/{b}/title")
+
+    for res in (put, delete):
+        assert res.status_code == 409, res.text
+        assert a in res.json()["detail"]
+    assert curated.read_bytes() == before
+
+
+def test_schema_drift_does_not_mask_the_base_refusal(tmp_path) -> None:
+    from .helpers import RUN_B, publish_test_run
+
+    cfg = _project_cfg(tmp_path)
+    a, _, curated = _base_and_other(cfg)
+    publish_test_run(curated.parent, _DATA, run_id=RUN_B, schema_hash="sha256:older")
+
+    res = _client(cfg).put(
+        f"/api/curation/a/{RUN_B}", json={"path": "ph", "override": {"op": "remove"}}
+    )
+
+    assert res.status_code == 409
+    assert a in res.json()["detail"]
+
+
+def test_the_base_run_is_reported(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    a, b, _ = _base_and_other(cfg)
+    client = _client(cfg)
+
+    on_b = client.get(f"/api/curation/a/{b}").json()
+    assert (on_b["view_only"], on_b["base_run_id"], on_b["annotations"]) == (True, a, [])
+
+    on_a = client.get(f"/api/curation/a/{a}").json()
+    assert (on_a["view_only"], on_a["base_run_id"]) == (False, a)
+    assert on_a["annotations"] == [{"path": "title", "state": "verified"}]
+
+
+def test_an_unreviewed_paper_has_no_base_run(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    run_id = _article_with_run(cfg)
+    client = _client(cfg)
+
+    for got in (client.get(f"/api/curation/a/{run_id}").json(), _listing_entry(client)):
+        assert (got["view_only"], got["base_run_id"]) == (False, None)
+
+
+def test_deleting_the_last_decision_frees_the_paper_for_another_run(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    a, b, curated = _base_and_other(cfg)
+    client = _client(cfg)
+
+    assert client.delete(f"/api/curation/a/{a}/title").status_code == 200
+    assert not curated.exists()
+    assert client.put(f"/api/curation/a/{b}", json={"path": "ph"}).status_code == 200
+    assert client.get(f"/api/curation/a/{b}").json()["base_run_id"] == b
+
+
+def test_unfit_is_reported_on_the_base_run_only(tmp_path) -> None:
+    from .helpers import review_test_run
+
+    cfg = _project_cfg(tmp_path)
+    data = {"article_id": "a", "extra": 1}
+    a = _article_with_run(cfg, extraction=data)
+    review_test_run(cfg.article_store_dir / "a", {"extra": {}}, run_id=a)
+    b = _write_extraction(cfg, "a", data)
+    client = _client(cfg)
+
+    assert list(client.get(f"/api/curation/a/{a}").json()["unfit"]) == ["extra"]
+    assert client.get(f"/api/curation/a/{b}").json()["unfit"] == {}
+
+
+def _break(curated: Path, how: str) -> None:
+    from .helpers import make_unopenable
+
+    if how == "not json":
+        curated.write_text("{not json")
+    elif how in ("missing run", "bad path"):
+        data = _json.loads(curated.read_text())
+        if how == "missing run":
+            data["run"] = "01GONE"
+            data["values"]["title"]["source"] = "01GONE"
+        else:
+            data["values"]["no.such"] = {"value": 1}
+        curated.write_text(_json.dumps(data))
+    else:
+        make_unopenable(curated, how)
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["not json", "missing run", "bad path", "no permission", "directory", "broken symlink"],
+)
+def test_a_broken_file_is_reported_and_refuses_writes(tmp_path, how) -> None:
+    cfg = _project_cfg(tmp_path)
+    a, b, curated = _base_and_other(cfg)
+    _break(curated, how)
+    client = _client(cfg)
+
+    for run_id in (a, b):
+        got = client.get(f"/api/curation/a/{run_id}").json()
+        assert got["review_error"]
+        assert got["annotations"] is None
+        assert got["unfit"] == {}
+        assert got["view_only"] is True
+        assert got["base_run_id"] == (a if how == "bad path" else None)
+        assert client.put(f"/api/curation/a/{run_id}", json={"path": "ph"}).status_code == 409
+        assert client.delete(f"/api/curation/a/{run_id}/title").status_code == 409
+
+    entry = _listing_entry(client)
+    assert entry["review_error"]
+    assert entry["view_only"] is True
+    for key in ("n_fields", "n_reviewed", "review_progress", "is_complete"):
+        assert entry[key] is None
+    assert entry["has_extraction"] is True
+    assert entry["active_run_id"] == b
+
+    # A broken file counts toward nothing and is never rewritten.
+    assert client.get("/api/settings").json()["unattributed_reviews"] == 0
+    backfill = client.post(
+        "/api/reviews/backfill-reviewer", json={"reviewer": "0000-0002-1825-0097"}
+    ).json()
+    assert (backfill["updated"], backfill["skipped_corrupt"]) == (0, 1)
+
+
+def test_a_broken_file_refuses_an_override_before_the_schema_is_judged(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    a, _, curated = _base_and_other(cfg)
+    curated.write_text("{not json")
+    (cfg.schema_dir / "extraction.yaml").write_text("this: is: not: linkml: [[[\n")
+
+    res = _client(cfg).put(
+        f"/api/curation/a/{a}", json={"path": "ph", "override": {"op": "remove"}}
+    )
+
+    assert res.status_code == 409
+    assert "curated.json" in res.json()["detail"]
+
+
+def test_listing_progress_comes_from_the_base_run(tmp_path) -> None:
+    from .helpers import review_test_run
+
+    cfg = _project_cfg(tmp_path)
+    a = _article_with_run(cfg, extraction={"article_id": "a", "title": "T"})
+    review_test_run(cfg.article_store_dir / "a", {"title": {}}, run_id=a)
+    b = _write_extraction(cfg, "a", _DATA)
+
+    entry = _listing_entry(_client(cfg))
+
+    assert (entry["n_fields"], entry["n_verified"], entry["is_complete"]) == (1, 1, True)
+    assert (entry["base_run_id"], entry["view_only"]) == (a, True)
+    assert entry["has_extraction"] is True
+    assert entry["active_run_id"] == entry["active_run"]["run_id"] == b
+
+
+@pytest.mark.parametrize("pointer", ["{broken", '{"run_id": "01GONE"}', None])
+def test_a_bad_active_pointer_keeps_a_reviewed_papers_progress(tmp_path, pointer) -> None:
+    cfg = _project_cfg(tmp_path)
+    a, _, curated = _base_and_other(cfg)
+    active = curated.parent / "active-run.json"
+    if pointer is None:
+        active.unlink()
+    else:
+        active.write_text(pointer)
+
+    entry = _listing_entry(_client(cfg))
+
+    assert (entry["n_fields"], entry["n_verified"]) == (2, 1)
+    assert (entry["base_run_id"], entry["view_only"]) == (a, True)
+    assert entry["review_error"] is None
+    assert entry["has_extraction"] is False
+    assert entry["active_run_id"] is None
+
+
+def test_a_broken_active_pointer_is_still_reported_without_a_review(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    _article_with_run(cfg)
+    (cfg.article_store_dir / "a" / "active-run.json").write_text("{broken")
+
+    assert "active-run.json" in _listing_entry(_client(cfg))["review_error"]
+
+
+def test_a_contract_violation_on_delete_is_a_400(tmp_path) -> None:
+    from .helpers import review_test_run
+
+    cfg = _project_cfg(tmp_path)
+    run_id = _article_with_run(cfg, extraction={"article_id": "a", "items": [{"v": 1}]})
+    review_test_run(
+        cfg.article_store_dir / "a", {"items[0]": {"override": {"op": "remove"}}}, run_id=run_id
+    )
+
+    res = _client(cfg).delete(f"/api/curation/a/{run_id}/items[0].v")
+
+    assert res.status_code == 400, res.text
+
+
+def test_notes_are_not_accepted(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    run_id = _article_with_run(cfg)
+
+    res = _client(cfg).put(f"/api/curation/a/{run_id}", json={"path": "ph", "note": "table 2"})
+
+    assert res.status_code == 400
+    assert res.json()["detail"] == "unknown fields: note"
+
+
+_NESTED_SCHEMA = """
+id: https://example.org/t
+name: t
+prefixes: {t: "https://example.org/t/", linkml: "https://w3id.org/linkml/"}
+default_prefix: t
+default_range: string
+imports: [linkml:types]
+enums:
+  Mood: {permissible_values: {happy: {}, sad: {}}}
+classes:
+  Root:
+    tree_root: true
+    attributes:
+      article_id: {identifier: true}
+      title: {}
+      experiments: {range: Experiment, multivalued: true, inlined_as_list: true}
+      keywords: {multivalued: true}
+      site: {range: Site}
+      mood: {range: Mood}
+  Experiment:
+    attributes:
+      code: {identifier: true}
+      depth: {range: float}
+      children: {range: Experiment, multivalued: true, inlined_as_list: true}
+  Site:
+    attributes:
+      name: {}
+      climate: {range: Climate}
+  Climate:
+    attributes:
+      rain: {range: float}
+"""
+
+
+def test_schema_fields_list_simple_fields_per_object(tmp_path) -> None:
+    cfg = _project_cfg(tmp_path)
+    _write_schema(cfg, _NESTED_SCHEMA)
+
+    assert _client(cfg).get("/api/schema/fields").json().get("classes") == {
+        "": ["title", "keywords", "mood"],
+        "experiments[]": ["code", "depth"],
+        "site": ["name"],
+        "site.climate": ["rain"],
+    }
