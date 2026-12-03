@@ -1,4 +1,4 @@
-"""The curated file: stored model, element IDs, decisions and derived state."""
+"""Decisions against one base run, and the review state they produce."""
 
 from __future__ import annotations
 
@@ -8,35 +8,32 @@ from pathlib import Path
 import pytest
 
 from litschema.articles import article_files
+from litschema.curated import validation_problems
 from litschema.review_paths import InvalidReviewPathError, leaf_paths, parse_path
 from litschema.reviews import (
     OVERRIDDEN,
     UNREVIEWED,
     VERIFIED,
+    NotBaseRunError,
     ReviewContractError,
     ReviewCorruptError,
+    backfill_reviewer,
     curated_path,
+    decision_entries,
     effective_extraction,
     effective_state,
-    element_id,
-    parse_curated_path,
     read_curated,
     read_reviews,
     review_progress,
     unfit_entries,
-    unlinked_elements,
     unreview_subtree,
     upsert_review,
-    validation_problems,
 )
 from litschema.runs import run_files
 
 from .helpers import RUN_B, TEST_RUN_ID, make_cfg, make_run, publish_test_run
 
-
-def _stored(run) -> dict:
-    return json.loads(curated_path(run.article).read_text())
-
+EX = {"article_id": "a", "title": "T", "tags": ["x", "y"], "plots": [{"ph": 6.1}, {"ph": 7.0}]}
 
 NESTED = {
     "article_id": "a",
@@ -47,6 +44,20 @@ NESTED = {
         {"id": "E2", "ph": 7.0},
     ],
 }
+
+REMOVE = {"override": {"op": "remove"}}
+
+
+def _add(value) -> dict:
+    return {"override": {"op": "add", "value": value}}
+
+
+def _replace(value) -> dict:
+    return {"override": {"op": "replace", "value": value}}
+
+
+def _stored(run) -> dict:
+    return json.loads(curated_path(run.article).read_text())
 
 
 # ── paths ────────────────────────────────────────────────────────────────────
@@ -71,82 +82,30 @@ def test_parse_path_rejects_malformed(bad) -> None:
         parse_path(bad)
 
 
-def test_curated_paths_use_element_ids() -> None:
-    assert parse_curated_path("experiments[kfqzmbtx].ph") == ("experiments", "kfqzmbtx", "ph")
-    for bad in ["experiments[0].ph", "experiments[short]", "a..b", ""]:
-        with pytest.raises(InvalidReviewPathError):
-            parse_curated_path(bad)
-
-
 def test_leaf_paths_skips_containers() -> None:
     assert leaf_paths({"a": 1, "b": [{"c": 2}], "d": {}}) == ["a", "b[0].c"]
 
 
-# ── stored model ─────────────────────────────────────────────────────────────
+# ── stored decisions ─────────────────────────────────────────────────────────
 
 
 def test_accept_stores_the_value_and_its_source_run(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
-
-    fields = upsert_review(run, "title", {})
-
-    assert fields == {"title": {}}
+    assert upsert_review(run, "title", {}) == {"title": {}}
     assert _stored(run) == {
-        "version": 1,
-        "elements": {},
+        "version": 2,
+        "run": TEST_RUN_ID,
         "values": {"title": {"value": "T", "source": TEST_RUN_ID}},
+        "removed": [],
+        "added": [],
     }
 
 
-def test_a_value_inside_a_list_element_mints_the_element_id(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-
-    upsert_review(run, "experiments[1].ph", {})
-
-    eid = element_id(TEST_RUN_ID, "experiments[1]")
-    stored = _stored(run)
-    assert stored["elements"] == {
-        f"experiments[{eid}]": {"origins": [{"run": TEST_RUN_ID, "path": "experiments[1]"}]}
-    }
-    assert stored["values"] == {f"experiments[{eid}].ph": {"value": 7.0, "source": TEST_RUN_ID}}
-
-
-def test_element_ids_are_stable_and_letters_only() -> None:
-    first = element_id("run", "experiments[2]")
-    assert first == element_id("run", "experiments[2]")
-    assert first != element_id("run", "experiments[3]")
-    assert len(first) == 8 and first.isalpha() and first.islower()
-
-
-def test_scalar_list_members_are_elements_too(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-
-    fields = upsert_review(run, "tags[1]", {})
-
-    eid = element_id(TEST_RUN_ID, "tags[1]")
-    assert fields == {"tags[1]": {}}
-    assert _stored(run)["values"] == {f"tags[{eid}]": {"value": "y", "source": TEST_RUN_ID}}
-
-
-def test_nested_lists_nest_ids(tmp_path: Path) -> None:
+def test_nested_list_paths_are_stored_as_positions(tmp_path: Path) -> None:
     run = make_run(tmp_path, {"article_id": "a", "outer": [{"inner": [{"v": 1}, {"v": 2}]}]})
-
     upsert_review(run, "outer[0].inner[1].v", {})
-
-    outer = element_id(TEST_RUN_ID, "outer[0]")
-    inner = element_id(TEST_RUN_ID, "outer[0].inner[1]")
-    assert f"outer[{outer}].inner[{inner}].v" in _stored(run)["values"]
+    assert list(_stored(run)["values"]) == ["outer[0].inner[1].v"]
     assert read_reviews(run) == {"outer[0].inner[1].v": {}}
-
-
-def test_a_file_with_no_entries_is_removed(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[0].ph", {})
-    assert curated_path(run.article).is_file()
-
-    unreview_subtree(run, "experiments[0].ph")
-
-    assert not curated_path(run.article).exists()
 
 
 def test_keys_are_written_sorted(tmp_path: Path) -> None:
@@ -156,147 +115,283 @@ def test_keys_are_written_sorted(tmp_path: Path) -> None:
     assert list(_stored(run)["values"]) == ["a", "b"]
 
 
-# ── decisions ────────────────────────────────────────────────────────────────
-
-
 def test_correct_stores_a_differing_value(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
-
-    fields = upsert_review(
-        run, "experiments[0].ph", {"override": {"op": "replace", "value": 6.5}, "note": "table 2"}
-    )
-
-    assert fields["experiments[0].ph"] == {
-        "override": {"op": "replace", "value": 6.5},
-        "note": "table 2",
-    }
+    fields = upsert_review(run, "experiments[0].ph", _replace(6.5))
+    assert fields == {"experiments[0].ph": _replace(6.5)}
     assert effective_state("experiments[0].ph", fields) == OVERRIDDEN
     assert effective_state("title", fields) == UNREVIEWED
 
 
 def test_correcting_back_to_the_runs_value_reads_as_verified(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
-    fields = upsert_review(run, "title", {"override": {"op": "replace", "value": "T"}})
+    fields = upsert_review(run, "title", _replace("T"))
     assert fields == {"title": {}}
     assert effective_state("title", fields) == VERIFIED
 
 
 def test_clearing_a_value_is_a_correction_to_null(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
-
-    fields = upsert_review(run, "title", {"override": {"op": "remove"}})
-
-    assert fields == {"title": {"override": {"op": "remove"}}}
+    assert upsert_review(run, "title", REMOVE) == {"title": REMOVE}
     assert _stored(run)["values"]["title"] == {"value": None, "source": TEST_RUN_ID}
     assert "title" not in effective_extraction(run)
 
 
-def test_removing_an_element_marks_it_and_drops_its_values(tmp_path: Path) -> None:
+def test_removing_an_item_drops_every_decision_beneath_it(tmp_path: Path) -> None:
+    data = {"article_id": "a", "plots": [{"ph": 1, "tags": ["x", "y"]}, {"ph": 2}]}
+    run = make_run(tmp_path, data)
+    upsert_review(run, "plots[0].ph", {})
+    upsert_review(run, "plots[0].tags[0]", REMOVE)
+    upsert_review(run, "plots[0].tags[2]", _add("z"))
+    upsert_review(run, "plots[0].depth", _add(5))
+    upsert_review(run, "plots[1].ph", {})
+
+    fields = upsert_review(run, "plots[0]", REMOVE)
+
+    assert fields == {"plots[0]": REMOVE, "plots[1].ph": {}}
+    assert _stored(run)["removed"] == [{"path": "plots[0]"}]
+    assert _stored(run)["added"] == []
+    assert effective_state("plots[0].ph", fields) == OVERRIDDEN
+
+
+def test_removing_an_object_clears_everything_in_it(tmp_path: Path) -> None:
+    data = {"article_id": "a", "site": {"name": "N", "tags": ["x"]}}
+    run = make_run(tmp_path, data)
+    upsert_review(run, "site.country", _add("CA"))
+    upsert_review(run, "site.tags[1]", _add("z"))
+
+    fields = upsert_review(run, "site", REMOVE)
+
+    assert fields == {"site.name": REMOVE, "site.tags[0]": REMOVE}
+    assert _stored(run)["added"] == []
+    assert effective_extraction(run)["site"] == {"tags": []}
+
+
+@pytest.mark.parametrize("path", ["experiments[1].ph", "experiments[1]"])
+@pytest.mark.parametrize("entry", [{}, _replace(1)])
+def test_a_removed_item_must_be_restored_before_review(tmp_path, path, entry) -> None:
     run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[1].ph", {})
-
-    fields = upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
-
-    eid = element_id(TEST_RUN_ID, "experiments[1]")
-    assert _stored(run) == {
-        "version": 1,
-        "elements": {
-            f"experiments[{eid}]": {
-                "origins": [{"run": TEST_RUN_ID, "path": "experiments[1]"}],
-                "removed": True,
-            }
-        },
-        "values": {},
-    }
-    assert fields == {"experiments[1]": {"override": {"op": "remove"}}}
-    assert effective_state("experiments[1].ph", fields) == OVERRIDDEN
-    assert [e["id"] for e in effective_extraction(run)["experiments"]] == ["E1"]
-
-
-def test_nothing_is_reviewed_beneath_a_removed_element(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
-
+    upsert_review(run, "experiments[1]", REMOVE)
     with pytest.raises(ReviewContractError, match="removed"):
-        upsert_review(run, "experiments[1].ph", {})
-    with pytest.raises(ReviewContractError, match="removed"):
-        unreview_subtree(run, "experiments[1].ph")
+        upsert_review(run, path, entry)
 
 
-def test_adding_elements_appends_in_the_order_given(tmp_path: Path) -> None:
+@pytest.mark.parametrize("act", [lambda r, p: upsert_review(r, p, {}), unreview_subtree])
+@pytest.mark.parametrize(
+    ("whole", "entry", "beneath"),
+    [
+        ("experiments[1]", REMOVE, "experiments[1].ph"),
+        ("experiments[2]", _add({"id": "E3"}), "experiments[2].id"),
+        ("site", _add({"name": "N"}), "site.name"),
+    ],
+)
+def test_nothing_beneath_a_removed_or_added_record_is_decided(
+    tmp_path, act, whole, entry, beneath
+) -> None:
     run = make_run(tmp_path, NESTED)
-
-    upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
-    fields = upsert_review(
-        run, "experiments[3]", {"override": {"op": "add", "value": {"id": "E4"}}}
-    )
-
-    assert fields["experiments[2]"]["override"] == {"op": "add", "value": {"id": "E3"}}
-    assert fields["experiments[3]"]["override"] == {"op": "add", "value": {"id": "E4"}}
-    assert [e["id"] for e in effective_extraction(run)["experiments"]] == ["E1", "E2", "E3", "E4"]
-    added = [e for e in _stored(run)["elements"].values() if "value" in e]
-    assert sorted(e["order"] for e in added) == [0, 1]
-    assert all("origins" not in e for e in added)
+    upsert_review(run, whole, entry)
+    before = _stored(run)
+    with pytest.raises(ReviewContractError, match="separately"):
+        act(run, beneath)
+    assert _stored(run) == before
 
 
-def test_re_adding_at_an_added_index_edits_that_element(tmp_path: Path) -> None:
+@pytest.mark.parametrize("op", ["add", "replace"])
+def test_editing_an_added_item_replaces_its_value(tmp_path: Path, op) -> None:
     run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
-
-    upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E9"}}})
-
+    upsert_review(run, "experiments[2]", _add({"id": "E3"}))
+    upsert_review(run, "experiments[2]", {"override": {"op": op, "value": {"id": "E9"}}})
     assert [e["id"] for e in effective_extraction(run)["experiments"]] == ["E1", "E2", "E9"]
+
+
+def test_filling_a_blank_field_has_no_source(tmp_path: Path) -> None:
+    run = make_run(tmp_path, NESTED)
+    path = "experiments[1].yield"
+    assert upsert_review(run, path, _add(4.4)) == {path: _add(4.4)}
+    assert _stored(run)["values"] == {path: {"value": 4.4}}
+    assert effective_extraction(run)["experiments"][1] == {"id": "E2", "ph": 7.0, "yield": 4.4}
+
+    assert upsert_review(run, path, _replace(5)) == {path: _add(5)}
+    assert _stored(run)["values"] == {path: {"value": 5}}
+
+    assert upsert_review(run, path, REMOVE) == {}
+    assert not curated_path(run.article).exists()
 
 
 @pytest.mark.parametrize(
     ("path", "entry", "match"),
     [
-        ("experiments[4]", {"override": {"op": "add", "value": {"id": "X"}}}, "one past the end"),
-        ("title", {"override": {"op": "add", "value": "X"}}, "already exists"),
+        ("experiments[4]", _add({"id": "X"}), "one past the end"),
+        ("title", _add("X"), "already exists"),
+        ("tags[0]", _add("X"), "already exists"),
         ("missing", {}, "does not resolve"),
-        ("experiments[0]", {"override": {"op": "replace", "value": {"id": "X"}}}, "container"),
-        ("title", {"override": {"op": "replace", "value": None}}, "non-null"),
+        ("missing", _replace("X"), "does not resolve"),
+        ("missing", REMOVE, "does not resolve"),
+        ("missing.deeper", _add("X"), "does not resolve"),
+        ("title[0]", _add("X"), "not a list"),
+        ("title.x", _add("X"), "not an object"),
+        ("missing[0]", _add("X"), "schema"),
+        ("missing", _add(["X"]), "one at a time"),
+        ("missing", _add(""), "blank"),
+        ("missing", _add("  "), "blank"),
+        ("experiments[0]", _replace({"id": "X"}), "container"),
+        ("title", _replace(["X"]), "one at a time"),
+        ("title", _replace(None), "non-null"),
         ("title", {"override": {"op": "remove", "value": 1}}, "carries a value"),
-        ("experiments", {"note": "n"}, "note"),
         ("title", {"reviewer": " "}, "empty reviewer"),
     ],
 )
 def test_contract_violations_store_nothing(tmp_path: Path, path, entry, match) -> None:
     run = make_run(tmp_path, NESTED)
-
     with pytest.raises(ReviewContractError, match=match):
         upsert_review(run, path, entry)
-
     assert not curated_path(run.article).exists()
 
 
-def test_adding_a_property_the_run_lacks(tmp_path: Path) -> None:
+def test_accepting_a_container_writes_one_entry_per_undecided_leaf(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
+    upsert_review(run, "experiments[0].ph", _replace(6.5))
+    upsert_review(run, "experiments[0].yield", REMOVE)
+    upsert_review(run, "tags[0]", REMOVE)
 
-    fields = upsert_review(run, "experiments[1].yield", {"override": {"op": "add", "value": 4.4}})
-
-    assert fields == {"experiments[1].yield": {"override": {"op": "add", "value": 4.4}}}
-    assert effective_extraction(run)["experiments"][1] == {"id": "E2", "ph": 7.0, "yield": 4.4}
-    eid = element_id(TEST_RUN_ID, "experiments[1]")
-    assert _stored(run)["values"] == {f"experiments[{eid}].yield": {"value": 4.4}}
-
-
-def test_accepting_a_container_writes_one_entry_per_leaf(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[0].ph", {"override": {"op": "replace", "value": 6.5}})
-
+    upsert_review(run, "tags", {})
     fields = upsert_review(run, "experiments", {"reviewer": "0000-0002-1825-0097"})
 
-    assert set(fields) == {
-        "experiments[0].id",
-        "experiments[0].ph",
-        "experiments[0].yield",
-        "experiments[1].id",
-        "experiments[1].ph",
+    assert fields == {
+        "experiments[0].id": {"reviewer": "0000-0002-1825-0097"},
+        "experiments[0].ph": _replace(6.5),
+        "experiments[0].yield": REMOVE,
+        "experiments[1].id": {"reviewer": "0000-0002-1825-0097"},
+        "experiments[1].ph": {"reviewer": "0000-0002-1825-0097"},
+        "tags[0]": REMOVE,
+        "tags[1]": {},
     }
-    # The earlier correction is kept.
-    assert fields["experiments[0].ph"]["override"]["value"] == 6.5
-    assert fields["experiments[1].ph"] == {"reviewer": "0000-0002-1825-0097"}
+
+
+# ── one base run ─────────────────────────────────────────────────────────────
+
+
+def test_list_items_are_approved_one_by_one(tmp_path):
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "tags[0]", {})
+    c = read_curated(run.article)
+    assert c.run == TEST_RUN_ID
+    assert c.values == {"tags[0]": {"value": "x", "source": TEST_RUN_ID}}
+    assert effective_state("tags[1]", read_reviews(run)) == UNREVIEWED
+
+
+def test_checking_the_rest_keeps_a_correction(tmp_path):
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "tags[0]", {"override": {"op": "replace", "value": "q"}})
+    upsert_review(run, "tags", {})
+    assert effective_extraction(run)["tags"] == ["q", "y"]
+
+
+def test_another_run_is_view_only(tmp_path):
+    a = make_run(tmp_path, EX)
+    upsert_review(a, "title", {})
+    before = curated_path(a.article).read_bytes()
+    b = make_run(tmp_path, {**EX, "title": "U"}, run_id=RUN_B)
+    assert read_reviews(b) == {}
+    assert effective_extraction(b)["title"] == "U"
+    with pytest.raises(NotBaseRunError):
+        upsert_review(b, "title", {})
+    with pytest.raises(NotBaseRunError):
+        unreview_subtree(b, "title")
+    assert curated_path(a.article).read_bytes() == before
+
+
+def test_undoing_the_last_decision_frees_the_paper(tmp_path):
+    a = make_run(tmp_path, EX)
+    upsert_review(a, "title", {})
+    unreview_subtree(a, "title")
+    assert not curated_path(a.article).exists()
+    b = make_run(tmp_path, EX, run_id=RUN_B)
+    upsert_review(b, "title", {})
+    assert read_curated(b.article).run == RUN_B
+
+
+def test_removed_items_leave_the_document_and_can_come_back(tmp_path):
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "plots[0].ph", {})
+    upsert_review(run, "plots[0]", {"override": {"op": "remove"}})
+    assert read_curated(run.article).values == {}
+    assert effective_extraction(run)["plots"] == [{"ph": 7.0}]
+    unreview_subtree(run, "plots[0]")
+    assert effective_extraction(run)["plots"] == EX["plots"]
+
+
+def test_added_items_follow_the_runs_own(tmp_path):
+    run = make_run(tmp_path, EX)
+    for i, v in ((2, "z"), (3, "w")):
+        upsert_review(run, f"tags[{i}]", {"override": {"op": "add", "value": v}})
+    assert read_curated(run.article).added == [
+        {"list": "tags", "value": "z"},
+        {"list": "tags", "value": "w"},
+    ]
+    upsert_review(run, "tags[2]", {"override": {"op": "remove"}})
+    assert effective_extraction(run)["tags"] == ["x", "y", "w"]
+
+
+@pytest.mark.parametrize("value", ["", "   ", "x"])
+def test_blank_or_repeated_items_are_refused(tmp_path, value):
+    run = make_run(tmp_path, EX)
+    with pytest.raises(ReviewContractError):
+        upsert_review(run, "tags[2]", {"override": {"op": "add", "value": value}})
+    assert not curated_path(run.article).exists()
+
+
+def test_notes_are_refused(tmp_path):
+    with pytest.raises(ReviewContractError):
+        upsert_review(make_run(tmp_path, EX), "title", {"note": "n"})
+
+
+def test_the_refusal_names_the_base_run(tmp_path: Path) -> None:
+    upsert_review(make_run(tmp_path, EX), "title", {})
+    other = make_run(tmp_path, EX, run_id=RUN_B)
+    with pytest.raises(NotBaseRunError, match=TEST_RUN_ID):
+        upsert_review(other, "title", {})
+
+
+@pytest.mark.parametrize("damage", ["run.json", "agent-extraction.json", "error"])
+def test_only_a_published_run_can_start_a_review(tmp_path: Path, damage) -> None:
+    run = make_run(tmp_path, EX)
+    if damage == "error":
+        run.extraction.write_text(
+            json.dumps({"article_id": "a", "error": True, "reason": "no text"})
+        )
+    else:
+        (run.run_dir / damage).unlink()
+    with pytest.raises(ReviewContractError, match="published"):
+        upsert_review(run, "title", {})
+    assert not curated_path(run.article).exists()
+
+
+def test_correcting_an_added_item_to_a_repeat_or_blank_is_refused(tmp_path: Path) -> None:
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "tags[2]", _add("z"))
+    upsert_review(run, "tags[2]", _replace("z"))
+    for value in ("x", " "):
+        with pytest.raises(ReviewContractError):
+            upsert_review(run, "tags[2]", _replace(value))
+    assert read_curated(run.article).added == [{"list": "tags", "value": "z"}]
+
+
+def test_repeats_are_judged_against_the_effective_list(tmp_path: Path) -> None:
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "tags[0]", _replace("q"))
+    upsert_review(run, "tags[1]", REMOVE)
+    upsert_review(run, "tags[2]", _add("x"))
+    upsert_review(run, "tags[3]", _add("y"))
+    for value in ("q", "x"):
+        with pytest.raises(ReviewContractError, match="already"):
+            upsert_review(run, "tags[4]", _add(value))
+
+
+def test_a_boolean_does_not_repeat_a_number(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"article_id": "a", "mixed": [1, 0]})
+    upsert_review(run, "mixed[2]", _add(True))
+    assert effective_extraction(run)["mixed"] == [1, 0, True]
 
 
 # ── unreview ─────────────────────────────────────────────────────────────────
@@ -306,111 +401,43 @@ def test_unreview_clears_a_section_and_its_removals(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
     upsert_review(run, "title", {})
     upsert_review(run, "experiments[0]", {})
-    upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
-    upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
-
-    fields = unreview_subtree(run, "experiments")
-
-    assert fields == {"title": {}}
-    assert _stored(run)["elements"] == {}
+    upsert_review(run, "experiments[0].depth", _add(5))
+    upsert_review(run, "experiments[1]", REMOVE)
+    upsert_review(run, "experiments[2]", _add({"id": "E3"}))
+    assert unreview_subtree(run, "experiments") == {"title": {}}
+    assert (_stored(run)["removed"], _stored(run)["added"]) == ([], [])
 
 
-def test_unreview_needs_confirmation_to_discard_a_note_below(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[0].ph", {"note": "checked"})
-
-    with pytest.raises(ReviewContractError, match="confirm"):
-        unreview_subtree(run, "experiments[0]")
-    assert read_reviews(run) == {"experiments[0].ph": {"note": "checked"}}
-
-    assert unreview_subtree(run, "experiments[0]", discard_note=True) == {}
+def test_unreviewing_an_added_item_shifts_the_later_ones(tmp_path: Path) -> None:
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "tags[2]", _add("z"))
+    upsert_review(run, "plots[2]", _add({"ph": 1}))
+    upsert_review(run, "tags[3]", _add("w"))
+    fields = unreview_subtree(run, "tags[2]")
+    assert fields == {"tags[2]": _add("w"), "plots[2]": _add({"ph": 1})}
 
 
-def test_unreview_restores_a_removed_element(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
-
-    assert unreview_subtree(run, "experiments[1]") == {}
-    assert len(effective_extraction(run)["experiments"]) == 2
-
-
-def test_unreview_deletes_an_added_element(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
-
-    assert unreview_subtree(run, "experiments[2]") == {}
-    assert not curated_path(run.article).exists()
+def test_unreview_does_not_match_on_a_name_prefix(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"article_id": "a", "t": 1, "title": "T"})
+    upsert_review(run, "t", {})
+    upsert_review(run, "title", {})
+    assert unreview_subtree(run, "t") == {"title": {}}
 
 
-# ── derived state across runs ────────────────────────────────────────────────
-
-
-def test_a_second_run_is_scored_against_the_approved_values(tmp_path: Path) -> None:
-    first = make_run(tmp_path, {"article_id": "a", "title": "T", "year": 2020, "n": 3})
-    upsert_review(first, "title", {})
-    upsert_review(first, "year", {"override": {"op": "replace", "value": 2021}})
-    second = make_run(tmp_path, {"article_id": "a", "title": "T", "year": 2020, "n": 4}, RUN_B)
-
-    fields = read_reviews(second)
-
-    assert fields == {
-        "title": {},
-        "year": {"override": {"op": "replace", "value": 2021}},
-    }
-    assert effective_state("n", fields) == UNREVIEWED
-    assert effective_extraction(second) == {"article_id": "a", "title": "T", "year": 2021, "n": 4}
+# ── derived state ────────────────────────────────────────────────────────────
 
 
 def test_booleans_and_numbers_do_not_compare_equal(tmp_path: Path) -> None:
-    first = make_run(tmp_path, {"article_id": "a", "flag": True})
-    upsert_review(first, "flag", {})
-    second = make_run(tmp_path, {"article_id": "a", "flag": 1}, RUN_B)
-
-    assert read_reviews(second)["flag"] == {"override": {"op": "replace", "value": True}}
-
-
-def test_elements_approved_from_another_run_are_unlinked(tmp_path: Path) -> None:
-    first = make_run(tmp_path, NESTED)
-    upsert_review(first, "experiments[0].ph", {})
-    upsert_review(first, "title", {})
-    second = make_run(tmp_path, NESTED, RUN_B)
-
-    eid = element_id(TEST_RUN_ID, "experiments[0]")
-    assert unlinked_elements(first) == []
-    assert unlinked_elements(second) == [f"experiments[{eid}]"]
-    # Values outside lists still compare; list elements wait for a link.
-    assert read_reviews(second) == {"title": {}}
-    # Both sets, when asked for.
-    both = effective_extraction(second, include_unlinked=True)["experiments"]
-    assert both == [*NESTED["experiments"], {"ph": 6.1}]
-    assert effective_extraction(second)["experiments"] == NESTED["experiments"]
-
-
-def test_linking_an_element_to_a_second_run_clears_the_unlinked_state(tmp_path: Path) -> None:
-    first = make_run(tmp_path, NESTED)
-    upsert_review(first, "experiments[0].ph", {})
-    second = make_run(
-        tmp_path, {**NESTED, "experiments": list(reversed(NESTED["experiments"]))}, RUN_B
-    )
-    stored = _stored(first)
-    (key,) = stored["elements"]
-    stored["elements"][key]["origins"].append({"run": RUN_B, "path": "experiments[1]"})
-    curated_path(first.article).write_text(json.dumps(stored))
-
-    assert unlinked_elements(second) == []
-    assert read_reviews(second) == {"experiments[1].ph": {}}
-    assert validation_problems(first.article) == []
-
-
-# ── progress ─────────────────────────────────────────────────────────────────
+    run = make_run(tmp_path, {"article_id": "a", "flag": True})
+    assert upsert_review(run, "flag", _replace(1)) == {"flag": _replace(1)}
 
 
 def test_progress_counts_verified_corrected_removed_and_added(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
     upsert_review(run, "title", {})
-    upsert_review(run, "experiments[0].ph", {"override": {"op": "replace", "value": 6.5}})
-    upsert_review(run, "experiments[1]", {"override": {"op": "remove"}})
-    upsert_review(run, "experiments[2]", {"override": {"op": "add", "value": {"id": "E3"}}})
+    upsert_review(run, "experiments[0].ph", _replace(6.5))
+    upsert_review(run, "experiments[1]", REMOVE)
+    upsert_review(run, "experiments[2]", _add({"id": "E3"}))
 
     progress = review_progress(run, exclude={"article_id"})
 
@@ -428,82 +455,50 @@ def test_identifiers_inside_elements_are_review_work(tmp_path: Path) -> None:
     assert progress["n_fields"] == 8  # experiments[*].id are counted
 
 
-# ── corrupt files and validation ─────────────────────────────────────────────
+def test_backfill_reaches_every_kind_of_decision(tmp_path: Path) -> None:
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "title", {"reviewer": "kept"})
+    upsert_review(run, "plots[0].ph", {})
+    upsert_review(run, "tags[0]", REMOVE)
+    upsert_review(run, "tags[2]", _add("z"))
+
+    assert backfill_reviewer(run.article, "r") == 3
+
+    reviewers = [e["reviewer"] for e in decision_entries(read_curated(run.article))]
+    assert sorted(reviewers) == ["kept", "r", "r", "r"]
+    assert backfill_reviewer(run.article, "r") == 0
+
+
+# ── corrupt files ────────────────────────────────────────────────────────────
+
+
+def _file(**parts) -> str:
+    base = {"version": 2, "run": TEST_RUN_ID, "values": {}, "removed": [], "added": []}
+    return json.dumps({**base, **parts})
 
 
 @pytest.mark.parametrize(
-    ("payload", "match"),
+    "payload",
     [
-        ("{not json", "unreadable"),
-        (json.dumps({"version": 2, "fields": {}}), "not a version 1"),
-        (json.dumps({"version": 1, "elements": [], "values": {}}), "no usable"),
-        (json.dumps({"version": 1, "elements": {}, "values": {"a..b": {"value": 1}}}), "malformed"),
-        (
-            json.dumps({"version": 1, "elements": {}, "values": {"a": {"note": "n"}}}),
-            "needs a value",
-        ),
-        (
-            json.dumps({"version": 1, "elements": {}, "values": {"e[abcdefgh].x": {"value": 1}}}),
-            "has no entry",
-        ),
-        (
-            json.dumps(
-                {
-                    "version": 1,
-                    "elements": {
-                        "e[abcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True}
-                    },
-                    "values": {"e[abcdefgh].x": {"value": 1}},
-                }
-            ),
-            "removed element",
-        ),
-        (
-            json.dumps(
-                {
-                    "version": 1,
-                    "elements": {
-                        "e[abcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True},
-                        "e[bbcdefgh]": {"origins": [{"run": "r", "path": "e[0]"}], "removed": True},
-                    },
-                    "values": {},
-                }
-            ),
-            "both claim",
-        ),
+        "{not json",
+        _file(version=1),
+        _file(values={"title": {"value": "T", "source": "OTHER"}}),
+        _file(values={"tags[9]": {"value": "q", "source": TEST_RUN_ID}}),
+        _file(run="01GONE", values={"title": {"value": "T", "source": "01GONE"}}),
     ],
 )
-def test_a_corrupt_file_is_explicit_and_protected(tmp_path: Path, payload, match) -> None:
+def test_a_corrupt_file_is_explicit_and_protected(tmp_path: Path, payload) -> None:
     run = make_run(tmp_path, NESTED)
     curated_path(run.article).write_text(payload)
-
-    with pytest.raises(ReviewCorruptError, match=match):
-        read_reviews(run)
-    with pytest.raises(ReviewCorruptError):
-        upsert_review(run, "title", {})
+    for act in (
+        read_reviews,
+        effective_extraction,
+        lambda r: upsert_review(r, "title", {}),
+        lambda r: unreview_subtree(r, "title"),
+    ):
+        with pytest.raises(ReviewCorruptError):
+            act(run)
     assert curated_path(run.article).read_text() == payload
-
-
-def test_validation_names_each_broken_link(tmp_path: Path) -> None:
-    run = make_run(tmp_path, NESTED)
-    upsert_review(run, "experiments[0].ph", {})
-    assert validation_problems(run.article) == []
-
-    stored = _stored(run)
-    (key,) = stored["elements"]
-    stored["elements"]["experiments[zzzzzzzz]"] = {
-        "origins": [{"run": TEST_RUN_ID, "path": "experiments[9]"}],
-        "removed": True,
-    }
-    stored["elements"][key]["origins"].append({"run": "GONE", "path": "experiments[0]"})
-    stored["values"]["title"] = {"value": "T", "source": "GONE"}
-    curated_path(run.article).write_text(json.dumps(stored))
-
-    problems = "\n".join(validation_problems(run.article))
-    assert "source names run GONE" in problems
-    assert "an origin names run GONE" in problems
-    assert "experiments[9] does not exist" in problems
-    assert "does not match its first origin" in problems
 
 
 # ── schema ───────────────────────────────────────────────────────────────────
@@ -531,6 +526,11 @@ classes:
         range: integer
       irrigated:
         range: boolean
+      tags:
+        multivalued: true
+      counts:
+        range: integer
+        multivalued: true
       experiments:
         range: Experiment
         multivalued: true
@@ -649,11 +649,101 @@ def test_a_schema_change_keeps_entries_and_reports_them_unfit(tmp_path) -> None:
     curated = read_curated(run.article)
     unfit = unfit_entries(curated, moved)
 
-    eid = element_id(TEST_RUN_ID, "experiments[0]")
-    assert set(unfit) == {"title", f"experiments[{eid}].tillage"}
+    assert set(unfit) == {"title", "experiments[0].tillage"}
     assert "not a property of Study" in unfit["title"]
     assert curated_path(run.article).read_text() == before
-    # Unfit entries are left out of the effective document; the rest apply.
     upsert_review(run, "replicates", {"override": {"op": "replace", "value": 5}}, schema=moved)
     effective = effective_extraction(run, unfit=set(unfit))
     assert effective["replicates"] == 5
+    assert "title" not in effective
+    assert effective["experiments"] == [{"label": "E1", "ph": 6.1}]
+
+
+def test_unfit_added_items_are_named_by_position_and_left_out(tmp_path) -> None:
+    run, schema = _schema_run(tmp_path)
+    upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    upsert_review(run, "counts[0]", _add("4"), schema=schema)
+    upsert_review(run, "tags[1]", _add("12"), schema=schema)
+    _, moved = _schema_run(
+        tmp_path,
+        SCHEMA.replace("      tags:\n", "      tags:\n        range: Tillage\n"),
+    )
+    unfit = unfit_entries(read_curated(run.article), moved)
+    assert set(unfit) == {"added[0]", "added[2]"}
+    effective = effective_extraction(run, unfit=set(unfit))
+    assert effective["counts"] == [4]
+    assert "tags" not in effective
+
+
+def test_an_item_of_a_field_that_is_no_longer_a_list_is_unfit(tmp_path) -> None:
+    run, schema = _schema_run(tmp_path)
+    upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    _, moved = _schema_run(
+        tmp_path, SCHEMA.replace("      tags:\n        multivalued: true\n", "      tags: {}\n")
+    )
+    assert "added[0]" in unfit_entries(read_curated(run.article), moved)
+
+
+def test_an_unfit_correction_does_not_bring_the_runs_item_back(tmp_path) -> None:
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "tags[0]", _replace("q"))
+    assert effective_extraction(run, unfit={"tags[0]"})["tags"] == ["y"]
+
+
+def test_adding_to_a_list_the_run_left_out(tmp_path) -> None:
+    run, schema = _schema_run(tmp_path)
+    fields = upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    assert fields == {"tags[0]": _add("z")}
+    assert _stored(run)["values"] == {}
+    assert _stored(run)["added"] == [{"list": "tags", "value": "z"}]
+    assert effective_extraction(run)["tags"] == ["z"]
+    assert validation_problems(run.article) == []
+
+
+def test_adding_to_an_empty_list(tmp_path) -> None:
+    run = make_run(tmp_path, {"article_id": "a", "tags": []})
+    upsert_review(run, "tags[0]", _add("z"))
+    assert effective_extraction(run)["tags"] == ["z"]
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "match"),
+    [
+        ("tags", ["z"], "one at a time"),
+        ("title[0]", "z", "not a list"),
+        ("nothing[0]", "z", "not a property"),
+        ("tags[1]", "z", "one past the end"),
+    ],
+)
+def test_a_missing_list_is_only_filled_item_by_item(tmp_path, path, value, match) -> None:
+    run, schema = _schema_run(tmp_path)
+    with pytest.raises(ReviewContractError, match=match):
+        upsert_review(run, path, _add(value), schema=schema)
+    assert not curated_path(run.article).exists()
+
+
+def test_a_missing_single_value_is_not_filled_as_a_list(tmp_path) -> None:
+    run, schema = _schema_run(tmp_path, SCHEMA.replace("title: {}", "title: {}\n      place: {}"))
+    with pytest.raises(ReviewContractError, match="not a list"):
+        upsert_review(run, "place[0]", _add("z"), schema=schema)
+
+
+def test_repeats_are_compared_after_coercion(tmp_path) -> None:
+    run, schema = _schema_run(tmp_path)
+    upsert_review(run, "counts[0]", _add("4"), schema=schema)
+    with pytest.raises(ReviewContractError, match="already"):
+        upsert_review(run, "counts[1]", _add(" 4 "), schema=schema)
+
+
+def test_a_field_filled_as_one_value_takes_no_items(tmp_path) -> None:
+    run, schema = _schema_run(tmp_path)
+    upsert_review(run, "tags", _add("z"))
+    with pytest.raises(ReviewContractError, match="separately"):
+        upsert_review(run, "tags[0]", _add("w"), schema=schema)
+
+
+def test_a_list_with_added_items_takes_no_whole_value(tmp_path) -> None:
+    run, schema = _schema_run(tmp_path)
+    upsert_review(run, "tags[0]", _add("z"), schema=schema)
+    with pytest.raises(ReviewContractError, match="added items"):
+        upsert_review(run, "tags", _add("w"))

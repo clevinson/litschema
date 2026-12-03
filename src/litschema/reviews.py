@@ -1,147 +1,139 @@
-"""Human review: one ``curated.json`` per article (`specs/reviews/spec.md`).
+"""Review decisions against one base run, and the state worked out from them.
 
-The curated file holds what a person approved: values at leaf paths, and list
-elements with a permanent ID linked to their position in each run. Review
-state is never stored. It is derived by comparing the curated file with a run.
-
-Callers work in run paths (``experiments[2].ph``). This module translates to
-curated paths (``experiments[kfqzmbtx].ph``) and back, so a run-relative
-"fields" map has one entry per decision as it applies to that run:
-
-- ``{}``: the run's value equals the approved value (verified);
-- ``{"override": {"op": "replace", "value": v}}``: the approved value differs;
-- ``{"override": {"op": "remove"}}``: approved empty, or a removed element;
-- ``{"override": {"op": "add", "value": v}}``: supplied by a person.
+A fields map has one entry per decision, keyed by run path: ``{}`` means the
+run's value was approved; ``override`` says it was replaced, removed or added.
+The i-th added item of a list appears at index ``len(base list) + i``.
 """
 
 from __future__ import annotations
 
-import contextlib
 import copy
-import hashlib
 import json
-import logging
-import re
-import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .articles import ArticleFiles
+from .curated import (
+    Curated,
+    ReviewCorruptError,
+    curated_path,
+    read_curated,
+    structural_problems,
+    validation_problems,
+    write_curated,
+)
 from .review_paths import (
-    InvalidReviewPathError,
     canonical_review_path,
     format_path,
-    is_ancestor,
     leaf_paths,
     nearest_stored_ancestor,
     parse_path,
     path_resolves,
     resolve,
 )
-from .runs import RunFiles
+from .runs import RunFiles, is_error_run
 
-logger = logging.getLogger(__name__)
-
-CURATED_VERSION = 1
 OVERRIDE_OPS = ("replace", "remove", "add")
 
 VERIFIED = "verified"
 OVERRIDDEN = "overridden"
 UNREVIEWED = "unreviewed"
 
-_ID_LETTERS = "abcdefghijklmnopqrstuvwxyz"
-_ID_LENGTH = 8
-_CURATED_SEGMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)|\[([a-z]{8})\]")
-_VALUE_KEYS = {"value", "source", "note", "reviewer"}
-_ELEMENT_KEYS = {"origins", "removed", "value", "order", "note", "reviewer"}
-
-
-class ReviewCorruptError(Exception):
-    """curated.json is unreadable, malformed, or breaks an invariant.
-
-    Corrupt is never treated as empty: reads surface it and writes refuse.
-    """
+Parts = tuple[str | int, ...]
 
 
 class ReviewContractError(Exception):
     """A proposed decision violates the review contract."""
 
 
-class Eid(str):
-    """An element ID segment of a curated path."""
+class NotBaseRunError(ReviewContractError):
+    """The paper's review is based on a different run."""
+
+
+# ── reading ──────────────────────────────────────────────────────────────────
 
 
 @dataclass
-class Curated:
-    elements: dict[str, dict] = field(default_factory=dict)
-    values: dict[str, dict] = field(default_factory=dict)
+class _Review:
+    """The curated file with its base run's extraction."""
 
-    def __bool__(self) -> bool:
-        return bool(self.elements or self.values)
+    curated: Curated
+    data: dict
 
+    def node(self, parts: Parts):
+        return resolve(self.data, format_path(parts)) if parts else self.data
 
-# ── curated paths and element IDs ────────────────────────────────────────────
+    def base_length(self, list_path: str) -> int:
+        return len(resolve(self.data, list_path)) if path_resolves(self.data, list_path) else 0
 
+    def added_paths(self) -> list[Parts]:
+        """The run path of each added entry, in file order."""
+        counts: dict[str, int] = {}
+        found: list[Parts] = []
+        for entry in self.curated.added:
+            path = entry["list"]
+            index = counts.get(path, self.base_length(path))
+            counts[path] = index + 1
+            found.append((*parse_path(path), index))
+        return found
 
-def element_id(run_id: str, run_path: str) -> str:
-    """The ID of an element first approved at ``run_path`` in ``run_id``.
+    def enclosing_decision(self, parts: Parts) -> str | None:
+        """The removed item or added record that ``parts`` lies beneath."""
+        added = {format_path(p) for p in self.added_paths()}
+        for end in range(1, len(parts)):
+            path = format_path(parts[:end])
+            if path in self.curated.removed or path in self.curated.values or path in added:
+                return path
+        return None
 
-    Derived from a hash so separate clones mint the same ID.
-    """
-    number = int.from_bytes(hashlib.sha256(f"{run_id}\n{run_path}".encode()).digest()[:8], "big")
-    letters = []
-    for _ in range(_ID_LENGTH):
-        number, digit = divmod(number, len(_ID_LETTERS))
-        letters.append(_ID_LETTERS[digit])
-    return "".join(letters)
+    def require_separate(self, parts: Parts) -> None:
+        blocked = self.enclosing_decision(parts)
+        if blocked is not None:
+            raise ReviewContractError(
+                f"{blocked} was removed or added whole, so {format_path(parts)} cannot be "
+                f"reviewed separately"
+            )
 
-
-def _random_id() -> str:
-    return "".join(secrets.choice(_ID_LETTERS) for _ in range(_ID_LENGTH))
-
-
-def parse_curated_path(path: str) -> tuple[str | Eid, ...]:
-    """Split a curated path into property names and element IDs."""
-    parts: list[str | Eid] = []
-    position = 0
-    expect_property = True
-    while position < len(path):
-        if path[position] == ".":
-            if expect_property:
-                raise InvalidReviewPathError(f"malformed curated path: {path!r}")
-            position += 1
-            expect_property = True
-            continue
-        match = _CURATED_SEGMENT.match(path, position)
-        if match is None:
-            raise InvalidReviewPathError(f"malformed curated path: {path!r}")
-        name, ident = match.group(1), match.group(2)
-        if name is not None:
-            if not expect_property:
-                raise InvalidReviewPathError(f"malformed curated path: {path!r}")
-            parts.append(name)
-        else:
-            if expect_property:
-                raise InvalidReviewPathError(f"malformed curated path: {path!r}")
-            parts.append(Eid(ident))
-        expect_property = False
-        position = match.end()
-    if expect_property or not parts:
-        raise InvalidReviewPathError(f"malformed curated path: {path!r}")
-    return tuple(parts)
+    def drop_beneath(self, parts: Parts) -> None:
+        """Delete every decision at or beneath ``parts``."""
+        size = len(parts)
+        added = self.added_paths()
+        self.curated.added = [
+            entry
+            for entry, path in zip(self.curated.added, added, strict=True)
+            if path[:size] != parts
+        ]
+        for entries in (self.curated.values, self.curated.removed):
+            for path in [p for p in entries if parse_path(p)[:size] == parts]:
+                del entries[path]
 
 
-def _element_ancestors(path: str) -> list[str]:
-    """Curated paths of the elements enclosing ``path``, outermost first."""
-    found = [path[: match.end()] for match in re.finditer(r"\[[a-z]{8}\]", path)]
-    return [ancestor for ancestor in found if ancestor != path]
+def _checked_curated(article: ArticleFiles) -> Curated:
+    curated = read_curated(article)
+    if curated.run is not None:
+        problems = validation_problems(article)
+        if problems:
+            raise ReviewCorruptError(f"{curated_path(article)}: {problems[0]}")
+    return curated
 
 
-def _at_or_below(path: str, base: str) -> bool:
-    return path == base or path.startswith(base + ".") or path.startswith(base + "[")
+def _load(run: RunFiles) -> _Review | None:
+    """The review based on ``run``, or None when there isn't one."""
+    curated = _checked_curated(run.article)
+    if curated.run != run.run_id:
+        return None
+    return _Review(curated, json.loads(run.extraction.read_text()))
 
 
-def _list_of(element_path: str) -> str:
-    return element_path[: element_path.rindex("[")]
+def _load_for_write(run: RunFiles) -> _Review:
+    curated = _checked_curated(run.article)
+    if curated.run not in (None, run.run_id):
+        raise NotBaseRunError(
+            f"this paper's review is based on run {curated.run}, so run {run.run_id} is view only"
+        )
+    if not run.run_json.is_file() or is_error_run(run):
+        raise ReviewContractError(f"{run.run_id} is not a published run with data to review")
+    curated.run = run.run_id
+    return _Review(curated, json.loads(run.extraction.read_text()))
 
 
 def _same(a, b) -> bool:
@@ -151,322 +143,42 @@ def _same(a, b) -> bool:
     return a == b
 
 
-# ── storage ──────────────────────────────────────────────────────────────────
-
-
-def curated_path(article: ArticleFiles):
-    return article.article_dir / "curated.json"
-
-
-def read_curated(article: ArticleFiles) -> Curated:
-    """The article's curated file, or an empty one when absent."""
-    path = curated_path(article)
-    if not path.is_file():
-        return Curated()
-    try:
-        data = json.loads(path.read_bytes())
-    except ValueError as exc:
-        raise ReviewCorruptError(f"{path} is unreadable — fix or remove it by hand") from exc
-    if not isinstance(data, dict) or data.get("version") != CURATED_VERSION:
-        raise ReviewCorruptError(f"{path} is not a version {CURATED_VERSION} curated file")
-    elements, values = data.get("elements", {}), data.get("values", {})
-    if not isinstance(elements, dict) or not isinstance(values, dict):
-        raise ReviewCorruptError(f"{path} has no usable elements and values maps")
-    curated = Curated(elements, values)
-    problems = structural_problems(curated)
-    if problems:
-        raise ReviewCorruptError(f"{path}: {problems[0]}")
-    return curated
-
-
-def write_curated(article: ArticleFiles, curated: Curated) -> None:
-    """Atomically replace curated.json, removing it when no entries remain."""
-    _prune(curated)
-    path = curated_path(article)
-    if not curated:
-        with contextlib.suppress(FileNotFoundError):
-            path.unlink()
-        return
-    payload = {
-        "version": CURATED_VERSION,
-        "elements": {k: curated.elements[k] for k in sorted(curated.elements)},
-        "values": {k: curated.values[k] for k in sorted(curated.values)},
-    }
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
-    tmp.replace(path)
-
-
-def _prune(curated: Curated) -> None:
-    """Drop element entries that record nothing and enclose nothing."""
-    for key in sorted(curated.elements, key=len, reverse=True):
-        entry = curated.elements[key]
-        if entry.get("removed") or "value" in entry:
-            continue
-        used = any(_at_or_below(p, key) for p in curated.values) or any(
-            p != key and _at_or_below(p, key) for p in curated.elements
-        )
-        if not used:
-            del curated.elements[key]
-
-
-def structural_problems(curated: Curated) -> list[str]:
-    """Every broken invariant that can be seen without reading a run."""
-    problems: list[str] = []
-    positions: dict[tuple[str, str], str] = {}
-
-    for key, entry in curated.elements.items():
-        try:
-            parts = parse_curated_path(key)
-        except InvalidReviewPathError as exc:
-            problems.append(str(exc))
-            continue
-        if not isinstance(parts[-1], Eid):
-            problems.append(f"element entry {key!r} does not end in an element ID")
-            continue
-        if not isinstance(entry, dict) or set(entry) - _ELEMENT_KEYS:
-            problems.append(f"element entry {key!r} has unknown keys")
-            continue
-        problems.extend(_reviewer_problems(key, entry))
-        origins = entry.get("origins", [])
-        if "value" in entry:
-            if origins or entry.get("removed") or not isinstance(entry.get("order"), int):
-                problems.append(f"added element {key!r} needs a value and an order only")
-            continue
-        if entry.get("removed") not in (None, True):
-            problems.append(f"element {key!r} has an invalid removed flag")
-        if not isinstance(origins, list) or not origins:
-            problems.append(f"element {key!r} has no origins and no value")
-            continue
-        runs_seen: set[str] = set()
-        for origin in origins:
-            if (
-                not isinstance(origin, dict)
-                or set(origin) != {"run", "path"}
-                or not isinstance(origin["run"], str)
-                or not isinstance(origin["path"], str)
-            ):
-                problems.append(f"element {key!r} has a malformed origin")
-                continue
-            try:
-                origin_parts = parse_path(origin["path"])
-            except InvalidReviewPathError:
-                origin_parts = ()
-            if not origin_parts or not isinstance(origin_parts[-1], int):
-                problems.append(f"element {key!r} has an origin that names no list element")
-            if origin["run"] in runs_seen:
-                problems.append(f"element {key!r} has two origins in run {origin['run']}")
-            runs_seen.add(origin["run"])
-            position = (origin["run"], origin["path"])
-            if position in positions:
-                problems.append(
-                    f"elements {positions[position]!r} and {key!r} both claim "
-                    f"{origin['path']} in run {origin['run']}"
-                )
-            positions[position] = key
-
-    for key, entry in curated.values.items():
-        try:
-            parse_curated_path(key)
-        except InvalidReviewPathError as exc:
-            problems.append(str(exc))
-            continue
-        if not isinstance(entry, dict) or set(entry) - _VALUE_KEYS or "value" not in entry:
-            problems.append(f"value entry {key!r} needs a value and no unknown keys")
-            continue
-        problems.extend(_reviewer_problems(key, entry))
-        if "source" in entry and not isinstance(entry["source"], str):
-            problems.append(f"value entry {key!r} has an invalid source")
-
-    for key in [*curated.elements, *curated.values]:
-        for ancestor in _element_ancestors(key):
-            enclosing = curated.elements.get(ancestor)
-            if enclosing is None:
-                problems.append(f"{key!r} sits in element {ancestor!r}, which has no entry")
-            elif enclosing.get("removed"):
-                problems.append(f"{key!r} sits beneath the removed element {ancestor!r}")
-            elif "value" in enclosing:
-                problems.append(f"{key!r} sits beneath the added element {ancestor!r}")
-    for key in curated.values:
-        for other in curated.values:
-            if other != key and _at_or_below(key, other):
-                problems.append(f"value entry {key!r} sits beneath the value entry {other!r}")
-        if key in curated.elements and curated.elements[key].get("removed"):
-            problems.append(f"value entry {key!r} names a removed element")
-    return problems
-
-
-def _reviewer_problems(key: str, entry: dict) -> list[str]:
-    reviewer = entry.get("reviewer")
-    if reviewer is not None and (not isinstance(reviewer, str) or not reviewer.strip()):
-        return [f"entry {key!r} has an empty reviewer"]
-    note = entry.get("note")
-    if note is not None and not isinstance(note, str):
-        return [f"entry {key!r} has a note that is not text"]
-    return []
-
-
-# ── one run seen through the curated file ────────────────────────────────────
-
-
-class _View:
-    """Translates between a run's positional paths and curated paths."""
-
-    def __init__(self, curated: Curated, run_id: str, extraction) -> None:
-        self.curated = curated
-        self.run_id = run_id
-        self.extraction = extraction
-        self.linked: dict[str, str] = {}
-        self.added: dict[str, list[str]] = {}
-        for key, entry in curated.elements.items():
-            for origin in entry.get("origins", ()):
-                if origin["run"] == run_id:
-                    self.linked[origin["path"]] = key
-            if "value" in entry:
-                self.added.setdefault(_list_of(key), []).append(key)
-        for keys in self.added.values():
-            keys.sort(key=lambda k: (curated.elements[k]["order"], k))
-
-    def _raw_length(self, run_list_path: str) -> int | None:
-        try:
-            node = resolve(self.extraction, run_list_path)
-        except (KeyError, InvalidReviewPathError):
-            return None
-        return len(node) if isinstance(node, list) else None
-
-    def to_curated(self, parts: tuple, mint: list | None = None) -> str | None:
-        """The curated path for a run path, or None when nothing links it.
-
-        With ``mint``, an unlinked element that exists in the run gets its ID,
-        and ``(curated path, run path)`` is appended for the caller to store.
-        """
-        current = ""
-        for position, part in enumerate(parts):
-            if not isinstance(part, int):
-                current = f"{current}.{part}" if current else part
-                continue
-            run_key = format_path(parts[: position + 1])
-            hit = self.linked.get(run_key)
-            if hit is None:
-                length = self._raw_length(format_path(parts[:position]))
-                added = self.added.get(current, [])
-                if length is not None and 0 <= part - length < len(added):
-                    hit = added[part - length]
-            if hit is None:
-                if mint is None or not path_resolves(self.extraction, run_key):
-                    return None
-                hit = f"{current}[{element_id(self.run_id, run_key)}]"
-                mint.append((hit, run_key))
-                self.linked[run_key] = hit
-            current = hit
-        return current
-
-    def to_run(self, key: str) -> str | None:
-        """The run path for a curated path, or None when the run has no link."""
-        current = ""
-        run = ""
-        for part in parse_curated_path(key):
-            if not isinstance(part, Eid):
-                current = f"{current}.{part}" if current else part
-                run = f"{run}.{part}" if run else part
-                continue
-            list_run = run
-            current = f"{current}[{part}]"
-            entry = self.curated.elements.get(current)
-            if entry is None:
-                return None
-            if "value" in entry:
-                length = self._raw_length(list_run)
-                if length is None:
-                    return None
-                run = f"{list_run}[{length + self.added[_list_of(current)].index(current)}]"
-                continue
-            origin = next((o for o in entry["origins"] if o["run"] == self.run_id), None)
-            if origin is None:
-                return None
-            run = origin["path"]
-        return run
-
-    def fields(self) -> dict[str, dict]:
-        out: dict[str, dict] = {}
-        for key, entry in self.curated.elements.items():
-            run_path = self.to_run(key)
-            if run_path is None:
-                continue
-            if entry.get("removed"):
-                out[run_path] = {"override": {"op": "remove"}, **_meta(entry)}
-            elif "value" in entry:
-                out[run_path] = {
-                    "override": {"op": "add", "value": entry["value"]},
-                    **_meta(entry),
-                }
-        for key, entry in self.curated.values.items():
-            run_path = self.to_run(key)
-            if run_path is None:
-                continue
-            value = entry["value"]
-            try:
-                raw = resolve(self.extraction, run_path)
-            except KeyError:
-                if value is not None:
-                    out[run_path] = {"override": {"op": "add", "value": value}, **_meta(entry)}
-                continue
-            if isinstance(raw, dict | list):
-                continue
-            if _same(raw, value):
-                out[run_path] = _meta(entry)
-            elif value is None:
-                out[run_path] = {"override": {"op": "remove"}, **_meta(entry)}
-            else:
-                out[run_path] = {"override": {"op": "replace", "value": value}, **_meta(entry)}
-        return {key: out[key] for key in sorted(out)}
-
-    def unlinked(self) -> list[str]:
-        """Approved elements from other runs with no origin in this one."""
-        found = []
-        for key, entry in self.curated.elements.items():
-            origins = entry.get("origins")
-            if not origins or entry.get("removed"):
-                continue
-            if any(o["run"] == self.run_id for o in origins):
-                continue
-            ancestors = _element_ancestors(key)
-            if ancestors and self.to_run(ancestors[-1]) is None:
-                continue  # its enclosing element is the unlinked one
-            found.append(key)
-        return sorted(found)
-
-
 def _meta(entry: dict) -> dict:
-    return {k: entry[k] for k in ("note", "reviewer") if entry.get(k)}
+    return {"reviewer": entry["reviewer"]} if entry.get("reviewer") else {}
 
 
-def _load(run: RunFiles) -> tuple[Curated, _View]:
-    curated = read_curated(run.article)
-    try:
-        extraction = json.loads(run.extraction.read_text())
-    except (OSError, ValueError):
-        extraction = {}
-    return curated, _View(curated, run.run_id, extraction)
+def _fields(review: _Review) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for path, entry in review.curated.values.items():
+        value, meta = entry["value"], _meta(entry)
+        if not path_resolves(review.data, path):
+            if value is not None:
+                out[path] = {"override": {"op": "add", "value": value}, **meta}
+        elif _same(resolve(review.data, path), value):
+            out[path] = meta
+        elif value is None:
+            out[path] = {"override": {"op": "remove"}, **meta}
+        else:
+            out[path] = {"override": {"op": "replace", "value": value}, **meta}
+    for path, entry in review.curated.removed.items():
+        out[path] = {"override": {"op": "remove"}, **_meta(entry)}
+    for parts, entry in zip(review.added_paths(), review.curated.added, strict=True):
+        out[format_path(parts)] = {
+            "override": {"op": "add", "value": entry["value"]},
+            **_meta(entry),
+        }
+    return {path: out[path] for path in sorted(out)}
 
 
 def read_reviews(run: RunFiles) -> dict[str, dict]:
-    """The curated decisions as they apply to this run, keyed by run path."""
-    _, view = _load(run)
-    return view.fields()
-
-
-def unlinked_elements(run: RunFiles) -> list[str]:
-    _, view = _load(run)
-    return view.unlinked()
-
-
-# ── derived state ────────────────────────────────────────────────────────────
+    """The decisions keyed by run path; empty when ``run`` isn't the base run."""
+    review = _load(run)
+    return _fields(review) if review else {}
 
 
 def controlling_entry(path: str, fields: dict[str, dict]) -> tuple[str | None, dict | None]:
     """The entry governing ``path``: the exact one, else a removed or added
-    element that encloses it."""
+    record that encloses it."""
     if path in fields:
         return path, fields[path]
     ancestor = nearest_stored_ancestor(path, fields)
@@ -483,11 +195,11 @@ def effective_state(path: str, fields: dict[str, dict]) -> str:
     return OVERRIDDEN if entry.get("override") else VERIFIED
 
 
-# ── writes ───────────────────────────────────────────────────────────────────
+# ── writing ──────────────────────────────────────────────────────────────────
 
 
 def _validate_entry_shape(key: str, entry: dict) -> None:
-    unknown = set(entry) - {"override", "note", "reviewer"}
+    unknown = set(entry) - {"override", "reviewer"}
     if unknown:
         raise ReviewContractError(f"entry at {key!r} has unknown keys {sorted(unknown)}")
     reviewer = entry.get("reviewer")
@@ -501,413 +213,315 @@ def _validate_entry_shape(key: str, entry: dict) -> None:
     if override["op"] == "remove":
         if "value" in override:
             raise ReviewContractError(f"remove override at {key!r} carries a value")
-    elif "value" not in override or override["value"] is None:
+        return
+    if override.get("value") is None:
         raise ReviewContractError(f"{override['op']} override at {key!r} needs a non-null value")
+    if isinstance(override["value"], list):
+        raise ReviewContractError(f"{key} cannot take a whole list; add its items one at a time")
 
 
-def _typed_entry(entry: dict, key: str, schema) -> dict:
-    """Coerce a replace/add value to its slot's type, then validate it.
-
-    A browser submits every edit as a string, and other clients can send any
-    JSON, so both steps run on every value.
-    """
-    override = entry.get("override")
-    if schema is None or not override or override.get("op") == "remove":
-        return entry
+def _typed_value(value, key: str, schema):
+    """Coerce a value to its slot's type, then check it against the slot."""
+    if schema is None:
+        return value
     from .schema_resolution import check_value_against_slot, coerce_to_slot, slot_for_path
 
     parts = parse_path(key)
     slot = slot_for_path(schema.view, schema.root_class, parts)
     try:
-        coerced = coerce_to_slot(schema.view, slot, override["value"])
+        coerced = coerce_to_slot(schema.view, slot, value)
         check_value_against_slot(schema.view, schema.root_class, parts, coerced)
     except ValueError as exc:
         raise ReviewContractError(f"{key}: {exc}") from None
-    if coerced is override["value"]:
-        return entry
-    return {**entry, "override": {**override, "value": coerced}}
+    return coerced
 
 
-def _is_identifier(schema, parts: tuple) -> bool:
+def _slot(schema, parts: Parts):
     if schema is None:
-        return False
+        return None
     from .schema_resolution import slot_for_path
 
-    slot = slot_for_path(schema.view, schema.root_class, parts)
-    return slot is not None and bool(getattr(slot, "identifier", False))
+    return slot_for_path(schema.view, schema.root_class, parts)
 
 
-def _blocked_by(view: _View, parts: tuple) -> str | None:
-    """A removed or added element enclosing the run path, if any."""
-    for position, part in enumerate(parts[:-1]):
-        if not isinstance(part, int):
-            continue
-        key = view.to_curated(parts[: position + 1])
-        entry = view.curated.elements.get(key) if key else None
-        if entry and (entry.get("removed") or "value" in entry):
-            return format_path(parts[: position + 1])
-    return None
-
-
-def _store_minted(curated: Curated, run_id: str, minted: list) -> None:
-    for key, run_path in minted:
-        entry = curated.elements.setdefault(key, {"origins": []})
-        entry["origins"].append({"run": run_id, "path": run_path})
-
-
-def _drop_below(curated: Curated, key: str, *, keep_self: bool = False) -> None:
-    for path in [p for p in curated.values if _at_or_below(p, key)]:
-        del curated.values[path]
-    for path in [p for p in curated.elements if _at_or_below(p, key)]:
-        if keep_self and path == key:
-            continue
-        del curated.elements[path]
+def _save(run: RunFiles, review: _Review) -> dict[str, dict]:
+    problems = structural_problems(review.curated)
+    if problems:
+        raise ReviewContractError(problems[0])
+    write_curated(run.article, review.curated)
+    return read_reviews(run)
 
 
 def upsert_review(
-    run: RunFiles,
-    path: str,
-    entry: dict,
-    *,
-    schema: object | None = None,
+    run: RunFiles, path: str, entry: dict, *, schema: object | None = None
 ) -> dict[str, dict]:
     """Record one decision made against ``run`` and return its fields map.
 
     No override accepts the run's value; on a container it accepts every leaf
-    beneath that has no decision yet. ``replace`` corrects a leaf, ``remove``
-    clears a value or removes a list element, and ``add`` supplies a list
-    element or a property the run lacks.
+    beneath that has no decision yet.
     """
     key = canonical_review_path(path)
     parts = parse_path(key)
+    review = _load_for_write(run)
+    curated = review.curated
     _validate_entry_shape(key, entry)
-    entry = _typed_entry(entry, key, schema)
-    curated, view = _load(run)
     override = entry.get("override")
     op = override["op"] if override else None
     meta = _meta(entry)
+    value = _typed_value(override["value"], key, schema) if op in ("add", "replace") else None
 
-    blocked = _blocked_by(view, parts)
-    if blocked is not None:
-        raise ReviewContractError(
-            f"{blocked} was removed or added whole, so {key} cannot be reviewed separately"
-        )
+    review.require_separate(parts)
+    if key in curated.removed and op in (None, "replace"):
+        raise ReviewContractError(f"{key} was removed; restore it before reviewing it")
 
-    resolves = path_resolves(view.extraction, key)
-    target = view.to_curated(parts)
-    added_element = bool(target) and "value" in curated.elements.get(target, {})
-
-    if op == "add":
-        if resolves:
-            raise ReviewContractError(f"{key} already exists in this run — use replace, not add")
-        _record_add(curated, view, parts, key, override["value"], meta)
-    elif added_element:
-        if op != "replace":
-            raise ReviewContractError(f"{key} was added by a person — edit it or clear it")
-        curated.elements[target]["value"] = override["value"]
-        curated.elements[target].update(meta)
-    elif not resolves:
+    added = review.added_paths()
+    if parts in added:
+        _change_added(review, added.index(parts), key, op, value, meta)
+    elif op == "add":
+        _add(review, parts, value, meta, schema)
+    elif key in curated.values and not path_resolves(review.data, key):
+        _change_filled(curated, key, op, value, meta)
+    elif not path_resolves(review.data, key):
         raise ReviewContractError(f"{key} does not resolve against this run's extraction")
+    elif op is None:
+        _accept(review, key, meta)
+    elif op == "replace":
+        if isinstance(resolve(review.data, key), dict | list):
+            raise ReviewContractError(f"{key} is a container; correct its values one at a time")
+        curated.values[key] = {"value": value, "source": curated.run, **meta}
     else:
-        node = resolve(view.extraction, key)
-        minted: list = []
-        target = view.to_curated(parts, minted)
-        _store_minted(curated, run.run_id, minted)
-        if op is None:
-            _accept(curated, view, run.run_id, key, node, meta)
-        elif op == "replace":
-            if isinstance(node, dict | list):
-                raise ReviewContractError(f"{key} is a container — correct its values one at a time")
-            curated.values[target] = {"value": override["value"], "source": run.run_id, **meta}
-        else:
-            if _is_identifier(schema, parts):
-                raise ReviewContractError(f"{key} is an identifier and cannot be emptied")
-            _remove(curated, view, run.run_id, key, node, meta)
-
-    problems = structural_problems(curated)
-    if problems:
-        raise ReviewContractError(problems[0])
-    write_curated(run.article, curated)
-    return read_reviews(run)
+        if getattr(_slot(schema, parts), "identifier", False):
+            raise ReviewContractError(f"{key} is an identifier and cannot be emptied")
+        _remove(review, parts, meta)
+    return _save(run, review)
 
 
-def _accept(curated: Curated, view: _View, run_id: str, key: str, node, meta: dict) -> None:
-    if not isinstance(node, dict | list):
-        target = view.to_curated(parse_path(key))
-        curated.values[target] = {"value": node, "source": run_id, **meta}
-        return
-    if meta.get("note"):
-        raise ReviewContractError(f"{key} is a container — put the note on one of its values")
-    reviewer = {k: v for k, v in meta.items() if k == "reviewer"}
-    for leaf in leaf_paths(view.extraction, key):
-        minted: list = []
-        leaf_parts = parse_path(leaf)
-        if _blocked_by(view, leaf_parts) is not None:
+def _accept(review: _Review, key: str, meta: dict) -> None:
+    curated = review.curated
+    is_leaf = not isinstance(resolve(review.data, key), dict | list)
+    for leaf in leaf_paths(review.data, key):
+        if not is_leaf and (
+            leaf in curated.values
+            or leaf in curated.removed
+            or review.enclosing_decision(parse_path(leaf))
+        ):
             continue
-        target = view.to_curated(leaf_parts, minted)
-        if curated.elements.get(target, {}).get("removed") or target in curated.values:
-            continue
-        _store_minted(curated, run_id, minted)
-        curated.values[target] = {
-            "value": resolve(view.extraction, leaf),
-            "source": run_id,
-            **reviewer,
-        }
-
-
-def _remove(curated: Curated, view: _View, run_id: str, key: str, node, meta: dict) -> None:
-    parts = parse_path(key)
-    minted: list = []
-    target = view.to_curated(parts, minted)
-    _store_minted(curated, run_id, minted)
-    if isinstance(parts[-1], int):
-        _drop_below(curated, target, keep_self=True)
-        curated.elements[target] = {
-            "origins": curated.elements[target]["origins"],
-            "removed": True,
+        curated.values[leaf] = {
+            "value": resolve(review.data, leaf),
+            "source": curated.run,
             **meta,
         }
+
+
+def _remove(review: _Review, parts: Parts, meta: dict) -> None:
+    curated = review.curated
+    review.drop_beneath(parts)
+    node = review.node(parts)
+    if isinstance(parts[-1], int):
+        curated.removed[format_path(parts)] = dict(meta)
     elif isinstance(node, dict):
-        for child in node:
-            _remove(curated, view, run_id, f"{key}.{child}", node[child], meta)
+        for name in node:
+            _remove(review, (*parts, name), meta)
     elif isinstance(node, list):
-        for index, item in enumerate(node):
-            _remove(curated, view, run_id, f"{key}[{index}]", item, meta)
+        for index in range(len(node)):
+            _remove(review, (*parts, index), meta)
     else:
-        curated.values[target] = {"value": None, "source": run_id, **meta}
+        curated.values[format_path(parts)] = {"value": None, "source": curated.run, **meta}
 
 
-def _record_add(curated: Curated, view: _View, parts: tuple, key: str, value, meta: dict) -> None:
+def _refuse_blank(key: str, value) -> None:
+    if isinstance(value, str) and not value.strip():
+        raise ReviewContractError(f"{key} cannot be added blank")
+
+
+def _refuse_repeat(review: _Review, list_path: str, value, *, editing: int | None = None) -> None:
+    """Refuse a simple value already in the list as reviewed so far."""
+    if isinstance(value, dict):
+        return
+    curated = review.curated
+    present = []
+    base = resolve(review.data, list_path) if path_resolves(review.data, list_path) else []
+    for index, item in enumerate(base):
+        path = f"{list_path}[{index}]"
+        if path not in curated.removed:
+            present.append(curated.values.get(path, {"value": item})["value"])
+    for index, entry in enumerate(curated.added):
+        if entry["list"] == list_path and index != editing:
+            present.append(entry["value"])
+    if any(_same(item, value) for item in present):
+        raise ReviewContractError(f"{value!r} is already in {list_path}")
+
+
+def _change_added(review: _Review, position: int, key: str, op, value, meta: dict) -> None:
+    curated = review.curated
+    if op is None:
+        raise ReviewContractError(f"{key} was added by a person; edit it or remove it")
+    if op == "remove":
+        del curated.added[position]
+        return
+    list_path = curated.added[position]["list"]
+    _refuse_blank(key, value)
+    _refuse_repeat(review, list_path, value, editing=position)
+    curated.added[position] = {"list": list_path, "value": value, **meta}
+
+
+def _change_filled(curated: Curated, key: str, op, value, meta: dict) -> None:
+    if op is None:
+        raise ReviewContractError(f"{key} was filled in by a person; edit it or remove it")
+    if op == "remove":
+        del curated.values[key]
+        return
+    _refuse_blank(key, value)
+    curated.values[key] = {"value": value, **meta}
+
+
+def _add(review: _Review, parts: Parts, value, meta: dict, schema) -> None:
+    curated = review.curated
+    key = format_path(parts)
+    if path_resolves(review.data, key):
+        raise ReviewContractError(f"{key} already exists in this run; use replace, not add")
+    _refuse_blank(key, value)
     parent_parts, last = parts[:-1], parts[-1]
-    parent_key = format_path(parent_parts) if parent_parts else None
+
+    if isinstance(last, str):
+        _require_object(review, parent_parts, key)
+        if any(entry["list"] == key for entry in curated.added):
+            raise ReviewContractError(f"{key} is a list with added items; add to it instead")
+        curated.values[key] = {"value": value, **meta}
+        return
+
+    list_path = format_path(parent_parts)
+    if path_resolves(review.data, list_path):
+        if not isinstance(resolve(review.data, list_path), list):
+            raise ReviewContractError(f"{list_path} is not a list in this run")
+    else:
+        _require_missing_list(review, parent_parts, schema)
+    end = review.base_length(list_path) + sum(e["list"] == list_path for e in curated.added)
+    if last != end:
+        raise ReviewContractError(f"{key} must be one past the end of the list (index {end})")
+    _refuse_repeat(review, list_path, value)
+    curated.added.append({"list": list_path, "value": value, **meta})
+
+
+def _require_object(review: _Review, parts: Parts, key: str) -> None:
     try:
-        parent = view.extraction if parent_key is None else resolve(view.extraction, parent_key)
+        parent = review.node(parts)
     except KeyError:
         raise ReviewContractError(f"the parent of {key} does not resolve") from None
-    minted: list = []
-    parent_target = view.to_curated(parent_parts, minted) if parent_parts else ""
-    if not isinstance(last, int):
-        if not isinstance(parent, dict):
-            raise ReviewContractError(f"the parent of {key} is not an object")
-        _store_minted(curated, view.run_id, minted)
-        target = f"{parent_target}.{last}" if parent_target else last
-        curated.values[target] = {"value": value, **meta}
-        return
-    if not isinstance(parent, list):
-        raise ReviewContractError(f"{key} indexes something that is not an array")
-    existing = view.added.get(parent_target, [])
-    offset = last - len(parent)
-    if 0 <= offset < len(existing):
-        curated.elements[existing[offset]].update({"value": value, **meta})
-        return
-    if offset != len(existing):
-        raise ReviewContractError(
-            f"{key} must append one past the end of the array "
-            f"(index {len(parent) + len(existing)})"
-        )
-    _store_minted(curated, view.run_id, minted)
-    order = max((curated.elements[k]["order"] for k in existing), default=-1) + 1
-    target = f"{parent_target}[{_random_id()}]"
-    curated.elements[target] = {"value": value, "order": order, **meta}
+    if not isinstance(parent, dict):
+        raise ReviewContractError(f"the parent of {key} is not an object")
 
 
-def unreview_subtree(run: RunFiles, path: str, *, discard_note: bool = False) -> dict[str, dict]:
-    """Delete every decision at and below ``path`` as this run addresses it.
+def _require_missing_list(review: _Review, parts: Parts, schema) -> None:
+    """A list the run left out must be a property the schema says is a list."""
+    path = format_path(parts)
+    _require_object(review, parts[:-1], path)
+    if not isinstance(parts[-1], str):
+        raise ReviewContractError(f"{path} does not resolve against this run's extraction")
+    if schema is None:
+        raise ReviewContractError(f"{path} is missing here; adding to it needs a schema")
+    if not getattr(_slot(schema, parts), "multivalued", False):
+        raise ReviewContractError(f"{path} is not a list in the schema")
 
-    A note on an entry below ``path`` is deleted only with ``discard_note``.
-    """
-    key = canonical_review_path(path)
-    parts = parse_path(key)
-    curated, view = _load(run)
 
-    blocked = _blocked_by(view, parts)
-    if blocked is not None:
-        raise ReviewContractError(
-            f"{blocked} was removed or added whole; clear it before unreviewing {key}"
-        )
-    target = view.to_curated(parts)
-    if target is None:
-        # Nothing links this path; its elements were never reviewed.
-        doomed_values: list[str] = []
-        doomed_elements: list[str] = []
-    else:
-        doomed_values = [p for p in curated.values if _at_or_below(p, target)]
-        doomed_elements = [
-            p
-            for p in curated.elements
-            if _at_or_below(p, target)
-            and (curated.elements[p].get("removed") or "value" in curated.elements[p])
-        ]
-    if not discard_note:
-        noted = [
-            p
-            for p in (*doomed_values, *doomed_elements)
-            if p != target and (curated.values.get(p) or curated.elements.get(p, {})).get("note")
-        ]
-        if noted:
-            raise ReviewContractError(
-                f"{len(noted)} note(s) below {key} would be discarded — confirm explicitly"
-            )
-    for doomed in doomed_values:
-        del curated.values[doomed]
-    for doomed in doomed_elements:
-        entry = curated.elements[doomed]
-        if "value" in entry:
-            del curated.elements[doomed]
-        else:
-            curated.elements[doomed] = {"origins": entry["origins"]}
-    write_curated(run.article, curated)
-    return read_reviews(run)
+def unreview_subtree(run: RunFiles, path: str) -> dict[str, dict]:
+    """Delete every decision at and below ``path``."""
+    parts = parse_path(canonical_review_path(path))
+    review = _load_for_write(run)
+    review.require_separate(parts)
+    review.drop_beneath(parts)
+    return _save(run, review)
+
+
+def decision_entries(curated: Curated) -> list[dict]:
+    """Every decision's stored entry, which callers may change."""
+    return [*curated.values.values(), *curated.removed.values(), *curated.added]
 
 
 def backfill_reviewer(article: ArticleFiles, reviewer: str) -> int:
     """Attribute every entry that has no reviewer. Returns how many changed."""
-    curated = read_curated(article)
-    changed = 0
-    for entry in curated.values.values():
-        if not entry.get("reviewer"):
-            entry["reviewer"] = reviewer
-            changed += 1
-    for entry in curated.elements.values():
-        if (entry.get("removed") or "value" in entry) and not entry.get("reviewer"):
-            entry["reviewer"] = reviewer
-            changed += 1
-    if changed:
+    curated = _checked_curated(article)
+    missing = [e for e in decision_entries(curated) if not e.get("reviewer")]
+    for entry in missing:
+        entry["reviewer"] = reviewer
+    if missing:
+        problems = structural_problems(curated)
+        if problems:
+            raise ReviewContractError(problems[0])
         write_curated(article, curated)
-    return changed
+    return len(missing)
 
 
-def decision_entries(curated: Curated) -> list[dict]:
-    """Every entry that records a decision: values, removals and additions."""
-    return [
-        *curated.values.values(),
-        *(e for e in curated.elements.values() if e.get("removed") or "value" in e),
-    ]
-
-
-# ── read helpers for consumers ───────────────────────────────────────────────
+# ── effective document, progress and schema fit ──────────────────────────────
 
 
 def effective_extraction(
-    run: RunFiles,
-    fields: dict[str, dict] | None = None,
-    *,
-    unfit: set[str] | None = None,
-    include_unlinked: bool = False,
+    run: RunFiles, fields: dict[str, dict] | None = None, *, unfit: set[str] | None = None
 ) -> dict:
-    """The run's extraction with the curated file applied.
+    """The run's extraction with its review applied.
 
-    Approved values replace the run's, approved-empty values and removed
-    elements are dropped, and added elements and values are appended.
-    ``unfit`` names curated paths to ignore because they no longer fit the
-    schema. ``fields`` is accepted for callers that already hold the map.
+    ``unfit`` names entries, as :func:`unfit_entries` does, to leave out of the
+    document. ``fields`` is accepted for callers that already hold the map.
     """
-    curated, view = _load(run)
-    skip = unfit or set()
-    values = {k: v for k, v in curated.values.items() if k not in skip}
-    unlinked = view.unlinked() if include_unlinked else []
+    review = _load(run)
+    if review is None:
+        return json.loads(run.extraction.read_text())
+    curated, skip = review.curated, unfit or set()
 
-    def build(node, run_path: str, current: str | None):
-        if current is None:
-            return copy.deepcopy(node)
+    # Properties and lists the run lacks, by parent path.
+    new_values: dict[Parts, dict[str, object]] = {}
+    for path, entry in curated.values.items():
+        if path_resolves(review.data, path) or path in skip or entry["value"] is None:
+            continue
+        *parent, name = parse_path(path)
+        new_values.setdefault(tuple(parent), {})[name] = copy.deepcopy(entry["value"])
+    added: dict[str, list] = {}
+    for index, entry in enumerate(curated.added):
+        if f"added[{index}]" not in skip:
+            added.setdefault(entry["list"], []).append(copy.deepcopy(entry["value"]))
+    for path, items in added.items():
+        if not path_resolves(review.data, path):
+            *parent, name = parse_path(path)
+            new_values.setdefault(tuple(parent), {})[name] = items
+
+    def children(pairs, parts: Parts):
+        """Each child that stays, with its review applied."""
+        for part, child in pairs:
+            child_parts = (*parts, part)
+            path = format_path(child_parts)
+            if path in curated.removed:
+                continue
+            entry = curated.values.get(path)
+            if entry is None:
+                yield part, build(child, child_parts)
+            elif path not in skip and entry["value"] is not None:
+                yield part, copy.deepcopy(entry["value"])
+
+    def build(node, parts: Parts):
         if isinstance(node, dict):
-            out = {}
-            for name, child in node.items():
-                child_key = f"{current}.{name}" if current else name
-                entry = values.get(child_key)
-                if entry is not None and not isinstance(child, dict | list):
-                    if entry["value"] is not None:
-                        out[name] = copy.deepcopy(entry["value"])
-                    continue
-                out[name] = build(child, f"{run_path}.{name}" if run_path else name, child_key)
-            prefix = f"{current}." if current else ""
-            for key, entry in values.items():
-                rest = key[len(prefix) :]
-                if not key.startswith(prefix) or "[" in rest or "." in rest:
-                    continue
-                if rest not in node and entry["value"] is not None:
-                    out[rest] = copy.deepcopy(entry["value"])
-            return out
+            return {**dict(children(node.items(), parts)), **new_values.get(parts, {})}
         if isinstance(node, list):
-            out = []
-            for index, item in enumerate(node):
-                item_run = f"{run_path}[{index}]"
-                item_key = view.linked.get(item_run)
-                element = curated.elements.get(item_key) if item_key else None
-                if element is not None and element.get("removed") and item_key not in skip:
-                    continue
-                if not isinstance(item, dict | list):
-                    entry = values.get(item_key) if item_key else None
-                    if entry is None:
-                        out.append(item)
-                    elif entry["value"] is not None:
-                        out.append(copy.deepcopy(entry["value"]))
-                    continue
-                out.append(build(item, item_run, item_key))
-            for key in view.added.get(current, []):
-                if key not in skip:
-                    out.append(copy.deepcopy(curated.elements[key]["value"]))
-            for key in unlinked:
-                if _list_of(key) == current:
-                    out.append(_assemble(values, curated.elements, key))
-            return out
+            kept = [value for _, value in children(enumerate(node), parts)]
+            return kept + added.get(format_path(parts), [])
         return node
 
-    return build(view.extraction, "", "")
-
-
-def _assemble(values: dict[str, dict], elements: dict[str, dict], key: str):
-    """The approved content of one element, from its entries alone."""
-    if key in values:
-        return copy.deepcopy(values[key]["value"])
-    out: dict = {}
-    lists: dict[str, list[str]] = {}
-    for path, entry in values.items():
-        if not path.startswith(key + "."):
-            continue
-        rest = path[len(key) + 1 :]
-        if "[" in rest:
-            continue
-        if "." not in rest and entry["value"] is not None:
-            out[rest] = copy.deepcopy(entry["value"])
-    for path, entry in elements.items():
-        if entry.get("removed") or not path.startswith(key + "."):
-            continue
-        rest = path[len(key) + 1 :]
-        if rest.count("[") == 1 and rest.endswith("]") and "." not in rest:
-            lists.setdefault(rest[: rest.index("[")], []).append(path)
-    for name, members in lists.items():
-        out[name] = [
-            copy.deepcopy(elements[m]["value"]) if "value" in elements[m]
-            else _assemble(values, elements, m)
-            for m in sorted(members)
-        ]
-    return out
+    return build(review.data, ())
 
 
 def _added_leaf_paths(path: str, value) -> list[str]:
-    """The leaf paths an ``add`` contributes beneath its target path."""
+    """The leaf paths an ``add`` contributes at or beneath its path."""
     if not isinstance(value, dict | list):
         return [path]
     parts = parse_path(path)
-    if isinstance(value, list):
-        out: list[str] = []
-        for index, item in enumerate(value):
-            out.extend(_added_leaf_paths(format_path((*parts, index)), item))
-        return out
     return [format_path((*parts, *parse_path(leaf))) for leaf in leaf_paths(value)]
 
 
 def review_progress(
-    run: RunFiles,
-    fields: dict[str, dict] | None = None,
-    *,
-    exclude: set[str] | None = None,
+    run: RunFiles, fields: dict[str, dict] | None = None, *, exclude: set[str] | None = None
 ) -> dict:
     """Counts over the run's leaves plus any leaves an ``add`` contributed.
 
-    ``exclude`` drops paths from the denominator: the root record's
-    identifier, which is the article's ID and not a value to review.
+    ``exclude`` drops paths from the total, such as the root identifier.
     """
     fields = read_reviews(run) if fields is None else fields
     extraction = json.loads(run.extraction.read_text())
@@ -922,13 +536,8 @@ def review_progress(
             if added not in paths and added not in skip:
                 paths.append(added)
 
-    verified = overridden = 0
-    for path in paths:
-        state = effective_state(path, fields)
-        if state == VERIFIED:
-            verified += 1
-        elif state == OVERRIDDEN:
-            overridden += 1
+    states = [effective_state(path, fields) for path in paths]
+    verified, overridden = states.count(VERIFIED), states.count(OVERRIDDEN)
     reviewed = verified + overridden
     total = len(paths)
     return {
@@ -942,21 +551,30 @@ def review_progress(
     }
 
 
-# ── schema fit and validation ────────────────────────────────────────────────
-
-
 def unfit_entries(curated: Curated, schema) -> dict[str, str]:
-    """Entries that no longer fit the schema, with the reason for each."""
+    """Values that no longer fit the schema, with the reason for each.
+
+    Keys are value paths, and ``added[i]`` for the i-th added entry.
+    """
     from .schema_resolution import check_value_against_slot, resolve_slot
 
+    candidates = [(path, parse_path(path), e["value"]) for path, e in curated.values.items()]
+    candidates += [
+        (f"added[{i}]", (*parse_path(e["list"]), 0), e["value"])
+        for i, e in enumerate(curated.added)
+    ]
     unfit: dict[str, str] = {}
-    candidates = [(k, e["value"]) for k, e in curated.values.items()]
-    candidates += [(k, e.get("value")) for k, e in curated.elements.items()]
-    for key, value in candidates:
-        parts = tuple(0 if isinstance(p, Eid) else p for p in parse_curated_path(key))
+    for key, parts, value in candidates:
         resolution = resolve_slot(schema.view, schema.root_class, parts)
         if resolution.kind == "unknown":
             unfit[key] = f"{resolution.segment!r} is not a property of {resolution.owner_class}"
+            continue
+        if (
+            isinstance(parts[-1], int)
+            and resolution.slot is not None
+            and not resolution.slot.multivalued
+        ):
+            unfit[key] = f"{resolution.slot.name} is not a list"
             continue
         if value is None:
             continue
@@ -967,50 +585,9 @@ def unfit_entries(curated: Curated, schema) -> dict[str, str]:
     return unfit
 
 
-def validation_problems(article: ArticleFiles) -> list[str]:
-    """Every broken invariant of the article's curated file, runs included."""
-    from .runs import run_files
-
-    try:
-        curated = read_curated(article)
-    except ReviewCorruptError as exc:
-        return [str(exc)]
-    problems: list[str] = []
-    extractions: dict[str, object] = {}
-
-    def extraction_of(run_id: str):
-        if run_id not in extractions:
-            path = run_files(article, run_id).extraction
-            try:
-                extractions[run_id] = json.loads(path.read_text())
-            except (OSError, ValueError):
-                extractions[run_id] = None
-        return extractions[run_id]
-
-    for key, entry in curated.values.items():
-        source = entry.get("source")
-        if source is not None and extraction_of(source) is None:
-            problems.append(f"{key}: source names run {source}, which is not published")
-    for key, entry in curated.elements.items():
-        origins = entry.get("origins", [])
-        for origin in origins:
-            extraction = extraction_of(origin["run"])
-            if extraction is None:
-                problems.append(f"{key}: an origin names run {origin['run']}, which is not published")
-            elif not path_resolves(extraction, origin["path"]):
-                problems.append(
-                    f"{key}: origin {origin['path']} does not exist in run {origin['run']}"
-                )
-        if origins:
-            first = origins[0]
-            expected = element_id(first["run"], first["path"])
-            if not key.endswith(f"[{expected}]"):
-                problems.append(f"{key}: the ID does not match its first origin (expected {expected})")
-    return problems
-
-
 __all__ = [
     "Curated",
+    "NotBaseRunError",
     "ReviewContractError",
     "ReviewCorruptError",
     "backfill_reviewer",
@@ -1019,13 +596,10 @@ __all__ = [
     "decision_entries",
     "effective_extraction",
     "effective_state",
-    "element_id",
-    "is_ancestor",
     "read_curated",
     "read_reviews",
     "review_progress",
     "unfit_entries",
-    "unlinked_elements",
     "unreview_subtree",
     "upsert_review",
     "validation_problems",
