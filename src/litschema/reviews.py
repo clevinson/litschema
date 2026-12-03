@@ -178,8 +178,7 @@ def _fields(review: _Review) -> dict[str, dict]:
     for path, entry in review.curated.values.items():
         value, meta = entry["value"], _meta(entry)
         if not path_resolves(review.data, path):
-            if value is not None:
-                out[path] = {"override": {"op": "add", "value": value}, **meta}
+            out[path] = {"override": {"op": "add", "value": value}, **meta}
         elif _same(resolve(review.data, path), value):
             out[path] = meta
         elif value is None:
@@ -352,6 +351,7 @@ def upsert_review(
         if isinstance(resolve(review.data, key), dict | list):
             raise ReviewContractError(f"{key} is a container; correct its values one at a time")
         _refuse_blank(key, value)
+        _refuse_object(key, value)
         _refuse_added_items(review, key)
         curated.values[key] = {"value": value, "source": curated.run, **meta}
     else:
@@ -384,7 +384,7 @@ def _remove(review: _Review, parts: Parts, meta: dict, schema) -> None:
     review.drop_beneath(parts)
     node = review.node(parts)
     if isinstance(parts[-1], int):
-        curated.removed[format_path(parts)] = dict(meta)
+        curated.removed[format_path(parts)] = {"run": curated.run, **meta}
     elif isinstance(node, dict):
         for name in node:
             _remove(review, (*parts, name), meta, schema)
@@ -402,6 +402,11 @@ def _remove(review: _Review, parts: Parts, meta: dict, schema) -> None:
 def _refuse_blank(key: str, value) -> None:
     if isinstance(value, str) and not value.strip():
         raise ReviewContractError(f"{key} cannot be blank")
+
+
+def _refuse_object(key: str, value) -> None:
+    if isinstance(value, dict):
+        raise ReviewContractError(f"{key} cannot take a whole object; only a list item can")
 
 
 def _refuse_added_items(review: _Review, key: str) -> None:
@@ -436,7 +441,7 @@ def _change_added(review: _Review, position: int, key: str, op, value, meta: dic
     list_path = curated.added[position]["list"]
     _refuse_blank(key, value)
     _refuse_repeat(review, list_path, value, editing=position)
-    curated.added[position] = {"list": list_path, "value": value, **meta}
+    curated.added[position] = {"list": list_path, "value": value, "run": curated.run, **meta}
 
 
 def _change_filled(curated: Curated, key: str, op, value, meta: dict) -> None:
@@ -446,7 +451,8 @@ def _change_filled(curated: Curated, key: str, op, value, meta: dict) -> None:
         del curated.values[key]
         return
     _refuse_blank(key, value)
-    curated.values[key] = {"value": value, **meta}
+    _refuse_object(key, value)
+    curated.values[key] = {"value": value, "run": curated.run, **meta}
 
 
 def _add(review: _Review, parts: Parts, value, meta: dict, schema) -> None:
@@ -458,9 +464,10 @@ def _add(review: _Review, parts: Parts, value, meta: dict, schema) -> None:
     parent_parts, last = parts[:-1], parts[-1]
 
     if isinstance(last, str):
+        _refuse_object(key, value)
         _require_object(review, parent_parts, key)
         _refuse_added_items(review, key)
-        curated.values[key] = {"value": value, **meta}
+        curated.values[key] = {"value": value, "run": curated.run, **meta}
         return
 
     list_path = format_path(parent_parts)
@@ -472,7 +479,7 @@ def _add(review: _Review, parts: Parts, value, meta: dict, schema) -> None:
     if last != end:
         raise ReviewContractError(f"{key} must be one past the end of the list (index {end})")
     _refuse_repeat(review, list_path, value)
-    curated.added.append({"list": list_path, "value": value, **meta})
+    curated.added.append({"list": list_path, "value": value, "run": curated.run, **meta})
 
 
 def _require_object(review: _Review, parts: Parts, key: str) -> None:
@@ -533,13 +540,11 @@ def backfill_reviewer(article: ArticleFiles, reviewer: str) -> int:
 # ── effective document, progress and schema fit ──────────────────────────────
 
 
-def effective_extraction(
-    run: RunFiles, fields: dict[str, dict] | None = None, *, unfit: set[str] | None = None
-) -> dict:
+def effective_extraction(run: RunFiles, *, unfit: set[str] | None = None) -> dict:
     """The run's extraction with its review applied.
 
     ``unfit`` names entries, as :func:`unfit_entries` does, to leave out of the
-    document. ``fields`` is accepted for callers that already hold the map.
+    document.
     """
     review = _load(run)
     if review is None:
@@ -549,7 +554,7 @@ def effective_extraction(
     # Properties and lists the run lacks, by parent path.
     new_values: dict[Parts, dict[str, object]] = {}
     for path, entry in curated.values.items():
-        if path_resolves(review.data, path) or path in skip or entry["value"] is None:
+        if path_resolves(review.data, path) or path in skip:
             continue
         *parent, name = parse_path(path)
         new_values.setdefault(tuple(parent), {})[name] = copy.deepcopy(entry["value"])
@@ -687,19 +692,15 @@ def unfit_entries(curated: Curated, schema) -> dict[str, str]:
 
 __all__ = [
     "REVIEW_KEEPS_RUN",
-    "Curated",
     "NotBaseRunError",
     "ReviewContractError",
-    "ReviewCorruptError",
     "StaleItemError",
     "UNSET",
     "backfill_reviewer",
     "controlling_entry",
-    "curated_path",
     "decision_entries",
     "effective_extraction",
     "effective_state",
-    "read_curated",
     "read_reviews",
     "require_base_run",
     "require_expected",
@@ -708,6 +709,4 @@ __all__ = [
     "unfit_paths",
     "unreview_subtree",
     "upsert_review",
-    "validation_problems",
-    "write_curated",
 ]

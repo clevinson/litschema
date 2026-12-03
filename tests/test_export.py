@@ -392,7 +392,7 @@ def _break(article: Path, how: str) -> None:
         (article / "curated.json").write_text("{not json")
     elif how == "unsound":
         data = json.loads((article / "curated.json").read_text())
-        data["removed"] = [{"path": "crops[7]"}]
+        data["removed"] = [{"path": "crops[7]", "run": data["run"]}]
         (article / "curated.json").write_text(json.dumps(data))
     else:
         shutil.rmtree(article / "extraction-runs" / TEST_RUN_ID)
@@ -410,7 +410,6 @@ def test_export_uses_the_base_run_when_another_is_active(tmp_path: Path) -> None
 
     assert audit["a"]["run_id"] == TEST_RUN_ID
     assert audit["a"]["fields"] == {"title": {}}
-    assert "unlinked" not in audit["a"]
     (row,) = csv.DictReader(io.StringIO((tmp_path / "out.csv").read_text()))
     assert row["title"] == "Title A"
 
@@ -785,12 +784,6 @@ def _schema(project: Path):
     from litschema.schema_resolution import resolve_extraction_schema
 
     return resolve_extraction_schema(load_config(project / "litschema.yaml", reload=True))
-
-
-def test_export_has_no_allow_unlinked_option(tmp_path: Path) -> None:
-    result = _export(_project(tmp_path), tmp_path, "--allow-unlinked")
-
-    assert result.exit_code == 2
 
 
 def test_validate_checks_curated_files(tmp_path: Path) -> None:

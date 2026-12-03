@@ -76,6 +76,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   fields the run left out.
 - `litschema validate` checks every curated file and lists approved values
   that no longer fit the schema.
+- `litschema validate` reports a `null` list that is both approved as empty and
+  given items.
 - `litschema export --values-output PATH` writes one row per value: article,
   run, model, path, value, review state, approved value, basis, cited lines,
   the extractor's note, grade band and confidence, and reviewer. `--all-runs`
@@ -100,8 +102,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   how many. The run's own values do not replace them.
 - For a reviewed paper on an older schema or changed text, `export` and the
   review app say the review keeps its run, and no longer suggest re-extracting.
-- `litschema validate` reports a `null` list that is both approved as empty and
-  given items.
 - A refused export leaves the earlier output files as they were.
 - Blank corrections are refused. Clearing an object that holds an
   identifier is refused.

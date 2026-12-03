@@ -1176,7 +1176,7 @@ def _break(curated: Path, how: str) -> None:
             data["run"] = "01GONE"
             data["values"]["title"]["source"] = "01GONE"
         else:
-            data["values"]["no.such"] = {"value": 1}
+            data["values"]["no.such"] = {"value": 1, "run": data["run"]}
         curated.write_text(_json.dumps(data))
     else:
         make_unopenable(curated, how)
@@ -1435,3 +1435,25 @@ def test_the_moved_item_refusal_comes_after_the_base_run_and_before_drift(tmp_pa
     assert "reload and try again" in client.put(url, json=body).json()["detail"]
     off_base = _delete(client, f"/api/curation/a/{other}", "tags[2]", "w")
     assert "based on run" in off_base.json()["detail"]
+
+
+@pytest.mark.parametrize("value", [["happy"], {"happy": 1}])
+@pytest.mark.parametrize("op", ["replace", "add"])
+def test_a_list_or_object_sent_to_an_enum_is_a_400(tmp_path, op, value) -> None:
+    cfg = _project_cfg(tmp_path)
+    schema = cfg.schema_dir / "extraction.yaml"
+    schema.write_text(
+        schema.read_text()
+        + "      mood:\n        range: Mood\n"
+        + "enums:\n  Mood:\n    permissible_values:\n      happy:\n      sad:\n"
+    )
+    record = {"article_id": "a", "title": "T", **({"mood": "sad"} if op == "replace" else {})}
+    run_id = _article_with_run(cfg, extraction=record)
+
+    res = _client(cfg).put(
+        f"/api/curation/a/{run_id}",
+        json={"path": "mood", "override": {"op": op, "value": value}},
+    )
+
+    assert res.status_code == 400, res.text
+    assert not (cfg.article_store_dir / "a" / "curated.json").exists()

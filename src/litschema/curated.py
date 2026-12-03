@@ -1,7 +1,7 @@
 """The curated file: one person's review of one paper, as positions in a base run.
 
-``curated.json`` names the run it was made against; every path is a position
-in that run, and runs never change.
+``curated.json`` names the run it was made against, and so does every entry;
+each path is a position in that run, and runs never change.
 """
 
 from __future__ import annotations
@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 CURATED_VERSION = 2
 
 _TOP_KEYS = {"version", "run", "values", "removed", "added"}
-_VALUE_KEYS = {"value", "source", "reviewer"}
-_REMOVED_KEYS = {"path", "reviewer"}
-_ADDED_KEYS = {"list", "value", "reviewer"}
+_VALUE_KEYS = {"value", "source", "run", "reviewer"}
+_REMOVED_KEYS = {"path", "run", "reviewer"}
+_ADDED_KEYS = {"list", "value", "run", "reviewer"}
 
 
 class ReviewCorruptError(Exception):
@@ -71,6 +71,15 @@ def _read_bytes(article: ArticleFiles) -> bytes | None:
         raise ReviewCorruptError(f"{path} can't be opened: {exc.strerror}") from exc
 
 
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    found: dict[str, object] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"repeated key {key!r}")
+        found[key] = value
+    return found
+
+
 def read_curated(article: ArticleFiles) -> Curated:
     """The article's curated file, or an empty one when absent."""
     path = curated_path(article)
@@ -78,9 +87,9 @@ def read_curated(article: ArticleFiles) -> Curated:
     if raw is None:
         return Curated()
     try:
-        data = json.loads(raw)
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
     except ValueError as exc:
-        raise ReviewCorruptError(f"{path} is unreadable: fix or remove it by hand") from exc
+        raise ReviewCorruptError(f"{path} is unreadable ({exc}): fix or remove it by hand") from exc
     if not isinstance(data, dict):
         raise ReviewCorruptError(f"{path} is not a JSON object")
     if data.get("version") != CURATED_VERSION:
@@ -133,7 +142,7 @@ def write_curated(article: ArticleFiles, curated: Curated) -> None:
         "added": curated.added,
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
 
 
@@ -149,6 +158,19 @@ def _reviewer_problem(label: str, entry: dict) -> list[str]:
     reviewer = entry.get("reviewer")
     if "reviewer" in entry and (not isinstance(reviewer, str) or not reviewer.strip()):
         return [f"{label}: reviewer must be a non-empty string"]
+    return []
+
+
+def _run_problem(label: str, entry: dict, base: str | None, keys: tuple[str, ...]) -> list[str]:
+    """Why the entry doesn't name the base run under exactly one of ``keys``."""
+    named = [key for key in keys if key in entry]
+    if not named:
+        return [f"{label} needs a {' or a '.join(map(repr, keys))}"]
+    if len(named) > 1:
+        return [f"{label} has both a {' and a '.join(keys)}"]
+    (key,) = named
+    if entry[key] != base:
+        return [f"{label} has {key} {entry[key]!r}, not the base run {base!r}"]
     return []
 
 
@@ -168,6 +190,7 @@ def structural_problems(curated: Curated) -> list[str]:
         extra = sorted(set(entry) - (_REMOVED_KEYS - {"path"}))
         if extra:
             problems.append(f"removed {path} has unknown keys: {', '.join(extra)}")
+        problems.extend(_run_problem(f"removed {path}", entry, curated.run, ("run",)))
         problems.extend(_reviewer_problem(f"removed {path}", entry))
         removed_items[path] = parts
 
@@ -188,8 +211,11 @@ def structural_problems(curated: Curated) -> list[str]:
         extra = sorted(set(entry) - _VALUE_KEYS)
         if extra:
             problems.append(f"values {path} has unknown keys: {', '.join(extra)}")
-        if "source" in entry and entry["source"] != curated.run:
-            problems.append(f"values {path} has source {entry['source']!r}, not the base run")
+        problems.extend(_run_problem(f"values {path}", entry, curated.run, ("source", "run")))
+        if isinstance(entry["value"], dict | list):
+            problems.append(f"values {path} must be a single value or null, not a list or object")
+        elif entry["value"] is None and "source" not in entry:
+            problems.append(f"values {path} is filled in with null")
         problems.extend(_reviewer_problem(f"values {path}", entry))
         item = under_removed(parts, proper=False)
         if item:
@@ -211,6 +237,7 @@ def structural_problems(curated: Curated) -> list[str]:
         extra = sorted(set(entry) - _ADDED_KEYS)
         if extra:
             problems.append(f"{label} has unknown keys: {', '.join(extra)}")
+        problems.extend(_run_problem(label, entry, curated.run, ("run",)))
         problems.extend(_reviewer_problem(label, entry))
         parts = _parse(entry["list"])
         if parts is None:

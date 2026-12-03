@@ -53,24 +53,31 @@ litschema does not read or convert `review.json`, the older file inside a run.
   "values": {
     "focus_areas[0]": {"value": "soil_health", "source": "RUN_1"},
     "site.country": {"value": "Canada", "source": "RUN_1"},
-    "tillage": {"value": "no_till"},
+    "tillage": {"value": "no_till", "run": "RUN_1"},
     "treatments[2].rate": {"value": null, "source": "RUN_1"}
   },
-  "removed": [{"path": "focus_areas[1]"}, {"path": "treatments[3]"}],
-  "added": [{"list": "focus_areas", "value": "agronomic"}]
+  "removed": [
+    {"path": "focus_areas[1]", "run": "RUN_1"},
+    {"path": "treatments[3]", "run": "RUN_1"}
+  ],
+  "added": [{"list": "focus_areas", "value": "agronomic", "run": "RUN_1"}]
 }
 ```
 
-- `run` names the base run. Every path is a position in that run. Runs never
-  change, so paths stay correct.
-- `values` holds approved and corrected values, one per leaf path. `null`
-  means a person decided the paper reports no value.
-- `source` is the run the person was looking at. It always equals `run`. A
-  value for a field the run left out has no `source`.
+- The top-level `run` names the base run. Every path is a position in that run.
+  Runs never change, so paths stay correct.
+- Every entry names the run its path refers to, and it must equal the base
+  run. A git merge of two reviews based on different runs then leaves a broken
+  file, so no decision lands on the wrong run.
+- A value the run holds names it as `source`: the run the person was looking
+  at. A filled field, a `removed` entry and an `added` entry name it as `run`.
+  In version 2, no entry has both.
+- `values` holds approved and corrected values, one per leaf path. Each is a
+  single value or `null`, never a list or object. `null` means a person decided
+  the paper reports no value. A filled field can't be `null`.
 - `removed` lists the list items a person removed. Nothing else may sit at or
   beneath one.
-- `added` lists the items a person added. Each is stored whole, with no
-  `source`.
+- `added` lists the items a person added. Each is stored whole.
 - Order in `added` sets position. The first item added to a list comes right
   after the run's last item, and the next one follows it.
 - `values` never holds a whole list. A list the run left out, left empty or
@@ -80,7 +87,7 @@ litschema does not read or convert `review.json`, the older file inside a run.
 - There are no review notes. The extractor's `note` in `agent-reasoning.json`
   is separate.
 
-litschema replaces the file atomically, with `values` and `removed` sorted by
+The file is UTF-8. litschema replaces it atomically, with `values` and `removed` sorted by
 path. It deletes a file with no decisions.
 
 ## Base run
@@ -106,7 +113,7 @@ Publishing or activating a run never changes the base run
 | accept a value | a `values` entry equal to the run's value |
 | correct a value | a `values` entry that differs from the run's value |
 | clear a value | a `values` entry of `null` |
-| fill in a field the run left out | a `values` entry with no `source` |
+| fill in a field the run left out | a `values` entry with `run` and no `source` |
 | remove a list item | a `removed` entry |
 | add a list item | an `added` entry |
 
@@ -114,6 +121,8 @@ Publishing or activating a run never changes the base run
   every edit as text. It refuses a value that doesn't fit, and an added record
   that doesn't fit its class.
 - litschema refuses a blank correction, filled field or added item.
+- Only a list item can be given as a whole object. litschema refuses to fill in
+  a missing object.
 - litschema refuses a simple added item that is already in the list, as
   reviewed so far. A person may correct one of the run's items to match
   another.
@@ -203,8 +212,10 @@ values out.
 
 - its version, shape, keys and reviewers;
 - that `run` names a published run of that article, not an error marker;
-- that every `source` equals `run`;
-- that a value the run holds has a `source`, and a filled field has none;
+- that no key appears twice in one object;
+- that every entry's `source` or `run` equals the file's `run`;
+- that a value the run holds has a `source`, and a filled field has `run`;
+- that no `values` entry holds a list or object, and no filled field is `null`;
 - that every path is in standard form;
 - that each `values` path names a leaf of the base run, or a field missing
   from one of its objects;
@@ -256,7 +267,7 @@ rule here is a 400.
 
 - litschema writes the curated file only to record a person's decision, or to
   fill in a missing reviewer when a person asks.
-- A curated file has one base run, and every `source` equals it.
+- A curated file has one base run, and every entry names it.
 - Only the base run can be reviewed.
 - A schema change, a new run or an upgrade never drops an approved value.
 - A broken file blocks its article and is never read as empty.
@@ -280,6 +291,9 @@ Implementation coverage must pin:
 - the effective document and progress, with added items after the run's own;
 - an approved value that no longer fits kept in the file and left out, without
   the run's value coming back;
+- a git merge of reviews based on two runs reported as broken, for removed,
+  added and filled entries, and a merge on one run staying sound;
+- refusal of a whole object, except as a list item;
 - each validation problem;
 - a broken, unopenable or missing-run file blocking its article, and stopping
   export with the article named;

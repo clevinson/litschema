@@ -266,7 +266,7 @@ def _check_single_value(view: SchemaView, slot, value) -> None:
     enums = view.all_enums() or {}
     if range_name in enums:
         permitted = set((enums[range_name].permissible_values or {}).keys())
-        if value not in permitted:
+        if not isinstance(value, str) or value not in permitted:
             raise ValueError(
                 f"{value!r} is not one of the {range_name} values: {sorted(permitted)}"
             )

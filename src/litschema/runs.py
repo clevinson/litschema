@@ -571,9 +571,10 @@ def publish_run(
             shutil.rmtree(run.run_dir, ignore_errors=True)
             raise
 
-    # Past this point the run is published: the command has already succeeded. Clearing the staging files is tidying, so a failure here must
-    # not turn a successful publication into a reported failure — which would
-    # invite a retry that publishes the same extraction twice.
+    # Past this point the run is published: the command has already succeeded.
+    # Clearing the staging files is tidying, so a failure here must not turn a
+    # successful publication into a reported failure — which would invite a
+    # retry that publishes the same extraction twice.
     for staged in (staged_extraction, staged_reasoning):
         try:
             staged.unlink(missing_ok=True)

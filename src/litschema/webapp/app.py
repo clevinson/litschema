@@ -34,7 +34,13 @@ from ..bib_metadata import (
     update_bib_metadata,
 )
 from ..config import LitSchemaConfig
-from ..curated import base_run, has_curated, read_curated
+from ..curated import (
+    ReviewCorruptError,
+    base_run,
+    has_curated,
+    read_curated,
+    validation_problems,
+)
 from ..grading import FLAG_BANDS, GradeCorruptError, band_counts, current_grade, with_bands
 from ..ingest.openalex_harvest import RegistryUnavailableError, sync_article
 from ..review_paths import InvalidReviewPathError, canonical_review_path
@@ -43,7 +49,6 @@ from ..reviews import (
     UNSET,
     NotBaseRunError,
     ReviewContractError,
-    ReviewCorruptError,
     StaleItemError,
     decision_entries,
     effective_state,
@@ -54,7 +59,6 @@ from ..reviews import (
     unfit_entries,
     unreview_subtree,
     upsert_review,
-    validation_problems,
 )
 from ..runs import RunFiles
 from ..schema_resolution import resolve_extraction_schema, root_identifier_path
@@ -233,25 +237,6 @@ def _extraction_confidence(files: ArticleFiles, run=None) -> float | None:
         return None
     value = reasoning.get("confidence") if isinstance(reasoning, dict) else None
     return value if isinstance(value, (int, float)) else None
-
-
-def _leaf_paths(obj, base_path: str = "") -> list[str]:
-    """Return reviewable extraction leaf paths in verifier path syntax."""
-    if obj is None or not isinstance(obj, (dict, list)):
-        return [base_path] if base_path else []
-    if isinstance(obj, list):
-        paths = []
-        for idx, item in enumerate(obj):
-            paths.extend(_leaf_paths(item, f"{base_path}[{idx}]"))
-        return paths
-
-    paths = []
-    for key, value in obj.items():
-        if not base_path and key == "article_id":
-            continue
-        child_path = f"{base_path}.{key}" if base_path else key
-        paths.extend(_leaf_paths(value, child_path))
-    return paths
 
 
 def _run_summary_for(run) -> dict | None:

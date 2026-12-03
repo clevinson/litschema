@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from litschema.articles import article_files
-from litschema.curated import validation_problems
+from litschema.curated import (
+    ReviewCorruptError,
+    curated_path,
+    read_curated,
+    validation_problems,
+)
 from litschema.review_paths import InvalidReviewPathError, leaf_paths, parse_path
 from litschema.reviews import (
     OVERRIDDEN,
@@ -16,14 +21,11 @@ from litschema.reviews import (
     VERIFIED,
     NotBaseRunError,
     ReviewContractError,
-    ReviewCorruptError,
     StaleItemError,
     backfill_reviewer,
-    curated_path,
     decision_entries,
     effective_extraction,
     effective_state,
-    read_curated,
     read_reviews,
     review_progress,
     unfit_entries,
@@ -150,7 +152,7 @@ def test_removing_an_item_drops_every_decision_beneath_it(tmp_path: Path) -> Non
     fields = upsert_review(run, "plots[0]", REMOVE)
 
     assert fields == {"plots[0]": REMOVE, "plots[1].ph": {}}
-    assert _stored(run)["removed"] == [{"path": "plots[0]"}]
+    assert _stored(run)["removed"] == [{"path": "plots[0]", "run": TEST_RUN_ID}]
     assert _stored(run)["added"] == []
     assert effective_state("plots[0].ph", fields) == OVERRIDDEN
 
@@ -183,7 +185,6 @@ def test_a_removed_item_must_be_restored_before_review(tmp_path, path, entry) ->
     [
         ("experiments[1]", REMOVE, "experiments[1].ph"),
         ("experiments[2]", _add({"id": "E3"}), "experiments[2].id"),
-        ("site", _add({"name": "N"}), "site.name"),
     ],
 )
 def test_nothing_beneath_a_removed_or_added_record_is_decided(
@@ -209,11 +210,11 @@ def test_filling_a_blank_field_has_no_source(tmp_path: Path) -> None:
     run = make_run(tmp_path, NESTED)
     path = "experiments[1].yield"
     assert upsert_review(run, path, _add(4.4)) == {path: _add(4.4)}
-    assert _stored(run)["values"] == {path: {"value": 4.4}}
+    assert _stored(run)["values"] == {path: {"value": 4.4, "run": TEST_RUN_ID}}
     assert effective_extraction(run)["experiments"][1] == {"id": "E2", "ph": 7.0, "yield": 4.4}
 
     assert upsert_review(run, path, _replace(5)) == {path: _add(5)}
-    assert _stored(run)["values"] == {path: {"value": 5}}
+    assert _stored(run)["values"] == {path: {"value": 5, "run": TEST_RUN_ID}}
 
     assert upsert_review(run, path, REMOVE) == {}
     assert not curated_path(run.article).exists()
@@ -327,8 +328,8 @@ def test_added_items_follow_the_runs_own(tmp_path):
     for i, v in ((2, "z"), (3, "w")):
         upsert_review(run, f"tags[{i}]", {"override": {"op": "add", "value": v}})
     assert read_curated(run.article).added == [
-        {"list": "tags", "value": "z"},
-        {"list": "tags", "value": "w"},
+        {"list": "tags", "value": "z", "run": TEST_RUN_ID},
+        {"list": "tags", "value": "w", "run": TEST_RUN_ID},
     ]
     upsert_review(run, "tags[2]", {"override": {"op": "remove"}})
     assert effective_extraction(run)["tags"] == ["x", "y", "w"]
@@ -375,7 +376,7 @@ def test_correcting_an_added_item_to_a_repeat_or_blank_is_refused(tmp_path: Path
     for value in ("x", " "):
         with pytest.raises(ReviewContractError):
             upsert_review(run, "tags[2]", _replace(value))
-    assert read_curated(run.article).added == [{"list": "tags", "value": "z"}]
+    assert read_curated(run.article).added == [{"list": "tags", "value": "z", "run": TEST_RUN_ID}]
 
 
 def test_repeats_are_judged_against_the_effective_list(tmp_path: Path) -> None:
@@ -465,6 +466,11 @@ def test_backfill_reaches_every_kind_of_decision(tmp_path: Path) -> None:
 
     assert backfill_reviewer(run.article, "r") == 3
 
+    assert _stored(run)["removed"] == [{"path": "tags[0]", "run": TEST_RUN_ID, "reviewer": "r"}]
+    assert _stored(run)["added"] == [
+        {"list": "tags", "value": "z", "run": TEST_RUN_ID, "reviewer": "r"}
+    ]
+    assert _stored(run)["values"]["plots[0].ph"]["source"] == TEST_RUN_ID
     reviewers = [e["reviewer"] for e in decision_entries(read_curated(run.article))]
     assert sorted(reviewers) == ["kept", "r", "r", "r"]
     assert backfill_reviewer(run.article, "r") == 0
@@ -596,6 +602,8 @@ def test_corrections_are_coerced_to_the_slot_type(tmp_path, path, value, stored)
         ("experiments[0].ph", True),
         ("replicates", 2.5),
         ("experiments[0].tillage", "ploughed"),
+        ("experiments[0].tillage", ["no_till"]),
+        ("experiments[0].tillage", {"no_till": 1}),
         ("title", 7),
     ],
 )
@@ -676,6 +684,47 @@ def test_unfit_added_items_are_named_by_position_and_left_out(tmp_path) -> None:
     assert "tags" not in effective
 
 
+@pytest.mark.parametrize("value", [{"no_till": 1}, ["no_till"]])
+def test_a_list_or_object_in_an_enum_slot_is_unfit(tmp_path, value) -> None:
+    run, _ = _schema_run(tmp_path)
+    _, schema = _schema_run(
+        tmp_path, SCHEMA.replace("      tags:\n", "      tags:\n        range: Tillage\n")
+    )
+    added = [{"list": "tags", "value": value, "run": TEST_RUN_ID}]
+    curated_path(run.article).write_text(_file(added=added))
+    unfit = unfit_entries(read_curated(run.article), schema)
+    assert list(unfit) == ["added:0"]
+    assert "not one of the Tillage values" in unfit["added:0"]
+
+
+OBJECT = {"code": "C"}
+
+
+@pytest.mark.parametrize("entry", [_add(OBJECT), _replace(OBJECT)])
+@pytest.mark.parametrize("site", ["missing", "null", "filled"])
+def test_a_missing_object_is_not_filled_whole(tmp_path, site, entry) -> None:
+    run = make_run(tmp_path, {"article_id": "a", **({"site": None} if site == "null" else {})})
+    if site == "filled":
+        upsert_review(run, "site", _add("text"))
+    before = curated_path(run.article).exists() and curated_path(run.article).read_bytes()
+    with pytest.raises(ReviewContractError) as refused:
+        upsert_review(run, "site", entry)
+    # Two pairs are already refused: `add` on a present path, `replace` on a missing one.
+    if (site, entry["override"]["op"]) not in (("null", "add"), ("missing", "replace")):
+        assert "cannot take a whole object" in str(refused.value)
+    after = curated_path(run.article).exists() and curated_path(run.article).read_bytes()
+    assert after == before
+
+
+def test_an_added_record_is_still_stored_whole(tmp_path) -> None:
+    run = make_run(tmp_path, EX)
+    upsert_review(run, "plots[2]", _add({"ph": 5.0}))
+    upsert_review(run, "plots[2]", _replace({"ph": 5.5}))
+    assert _stored(run)["added"] == [
+        {"list": "plots", "value": {"ph": 5.5}, "run": TEST_RUN_ID}
+    ]
+
+
 def test_an_item_of_a_field_that_is_no_longer_a_list_is_unfit(tmp_path) -> None:
     run, schema = _schema_run(tmp_path)
     upsert_review(run, "tags[0]", _add("z"), schema=schema)
@@ -696,7 +745,7 @@ def test_adding_to_a_list_the_run_left_out(tmp_path) -> None:
     fields = upsert_review(run, "tags[0]", _add("z"), schema=schema)
     assert fields == {"tags[0]": _add("z")}
     assert _stored(run)["values"] == {}
-    assert _stored(run)["added"] == [{"list": "tags", "value": "z"}]
+    assert _stored(run)["added"] == [{"list": "tags", "value": "z", "run": TEST_RUN_ID}]
     assert effective_extraction(run)["tags"] == ["z"]
     assert validation_problems(run.article) == []
 

@@ -279,6 +279,12 @@ list are approved one by one, because extraction cites and grades each member
 on its own lines. Review notes are gone: the review app could show one and had
 no way to write one.
 
+Every entry names its run: `source` for a value the run holds, `run` for a
+removed item, an added item or a filled field. Without it, git could merge two
+reviews based on different runs with no conflict, and litschema would apply one
+run's positions to the other. A later version can put both keys on an entry, to
+hold a value taken from another run.
+
 This supersedes the 2026-07-14 run-bound overlay, its container semantics and
 review transfer, and the 2026-07-25 `add` op. It reverses the 2026-07-14
 rejection of leaf entries under an approved parent. One entry per path,

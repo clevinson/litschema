@@ -99,7 +99,8 @@ def _unattributed_review_count(cfg: LitSchemaConfig) -> int:
 
     Corrupt curated files are skipped: their own consumers report them.
     """
-    from .reviews import ReviewCorruptError, decision_entries, read_curated
+    from .curated import ReviewCorruptError, read_curated
+    from .reviews import decision_entries
 
     total = 0
     for metadata_path in iter_metadata_paths(cfg):
@@ -420,14 +421,14 @@ def validate(ctx: typer.Context):
 
 def _validate_curated(cfg: LitSchemaConfig) -> int:
     """Check every article's curated file. Returns 1 when one is unsound."""
-    from .curated import has_curated
-    from .reviews import (
+    from .curated import (
         ReviewCorruptError,
         curated_path,
+        has_curated,
         read_curated,
-        unfit_entries,
         validation_problems,
     )
+    from .reviews import unfit_entries
     from .schema_resolution import resolve_extraction_schema
 
     schema = None
@@ -639,9 +640,9 @@ def mcp(
 ):
     project = _require_project(ctx)
     cfg = project.config
+    from .curated import ReviewCorruptError
     from .explore.loader import build_store
     from .explore.server import build_server
-    from .reviews import ReviewCorruptError
     from .runs import BrokenActiveRunError
 
     resolved_db = (db_path or (cfg.project_root / ".litschema" / "explore.duckdb")).resolve()
@@ -720,9 +721,9 @@ def export(
 ):
     import io
 
+    from .curated import ReviewCorruptError
     from .export import FORMATS, StaleRunsError, export_records
     from .grading import GradeCorruptError
-    from .reviews import ReviewCorruptError
     from .runs import BrokenActiveRunError
 
     if fmt not in FORMATS:
@@ -1233,8 +1234,8 @@ def agent_record_extraction(
     project = _require_project(ctx)
     cfg = project.config
     from .articles import InvalidArticleIdError
+    from .curated import ReviewCorruptError, read_curated
     from .ingest import validate_extraction as _validate_extraction
-    from .reviews import ReviewCorruptError, read_curated
     from .runs import RunPublishError, is_error_run, publish_run
     from .schema_resolution import resolve_extraction_schema as _resolve_schema
 
@@ -1355,8 +1356,8 @@ def status(ctx: typer.Context):
     project = _require_project(ctx)
     cfg = project.config
 
-    from .curated import base_run
-    from .reviews import ReviewCorruptError, read_reviews
+    from .curated import ReviewCorruptError, base_run
+    from .reviews import read_reviews
     from .runs import BrokenActiveRunError, active_run, iter_run_ids, source_drift
     from .schema_resolution import schema_hash as _schema_hash
 

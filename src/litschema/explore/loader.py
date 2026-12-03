@@ -20,14 +20,8 @@ from linkml_runtime.utils.schemaview import SchemaView
 
 from ..articles import ArticleFiles, article_files
 from ..config import LitSchemaConfig
-from ..curated import review_run
-from ..reviews import (
-    ReviewCorruptError,
-    effective_extraction,
-    read_curated,
-    read_reviews,
-    unfit_entries,
-)
+from ..curated import ReviewCorruptError, read_curated, review_run
+from ..reviews import effective_extraction, read_reviews, unfit_entries
 from ..schema_resolution import resolve_extraction_schema
 
 

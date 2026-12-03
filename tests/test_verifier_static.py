@@ -868,8 +868,8 @@ def test_overview_has_status_flags_and_sticky_header() -> None:
     assert "<h1>litschema verify</h1>" not in html
 
 
-def test_review_notes_and_unlinked_items_are_gone() -> None:
+def test_review_notes_are_gone() -> None:
     html = STATIC_HTML.read_text()
 
-    for removed in ("curationUnlinked", "unlinked", "flag-note-display", "ann.note"):
+    for removed in ("flag-note-display", "ann.note"):
         assert removed not in html
