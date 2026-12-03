@@ -111,9 +111,10 @@ def write_curated(article: ArticleFiles, curated: Curated) -> None:
 
 def _parse(path: str) -> tuple[str | int, ...] | None:
     try:
-        return parse_path(path)
+        parts = parse_path(path)
     except InvalidReviewPathError:
         return None
+    return parts if format_path(parts) == path else None
 
 
 def _reviewer_problem(label: str, entry: dict) -> list[str]:
@@ -131,7 +132,7 @@ def structural_problems(curated: Curated) -> list[str]:
     for path, entry in curated.removed.items():
         parts = _parse(path)
         if parts is None:
-            problems.append(f"removed: invalid path {path!r}")
+            problems.append(f"removed: invalid or non-canonical path {path!r}")
             continue
         if not isinstance(parts[-1], int):
             problems.append(f"removed {path} must name a list item")
@@ -151,7 +152,7 @@ def structural_problems(curated: Curated) -> list[str]:
     for path, entry in curated.values.items():
         parts = _parse(path)
         if parts is None:
-            problems.append(f"values: invalid path {path!r}")
+            problems.append(f"values: invalid or non-canonical path {path!r}")
             continue
         if not isinstance(entry, dict) or "value" not in entry:
             problems.append(f"values {path} needs a 'value' key")
@@ -185,7 +186,7 @@ def structural_problems(curated: Curated) -> list[str]:
         problems.extend(_reviewer_problem(label, entry))
         parts = _parse(entry["list"])
         if parts is None:
-            problems.append(f"added: invalid path {entry['list']!r}")
+            problems.append(f"added: invalid or non-canonical path {entry['list']!r}")
             continue
         item = under_removed(parts, proper=False)
         if item:
@@ -254,6 +255,8 @@ def validation_problems(article: ArticleFiles) -> list[str]:
                 problems.append(f"values {path} has a value but no source")
         elif not _parent_is_object(data, parse_path(path)):
             problems.append(f"values {path} names nothing in the base run")
+        elif "source" in entry:
+            problems.append(f"values {path} has a source but the base run lacks the property")
 
     for path in curated.removed:
         if not path_resolves(data, path):

@@ -210,7 +210,7 @@ def test_added_list_must_be_a_list_or_a_missing_property(tmp_path):
         ],
     )
     problems = validation_problems(run.article)
-    assert any("t" in p and "list" in p for p in problems)
+    assert any("added t is not a list" in p for p in problems)
     assert not any("site.tags" in p for p in problems)
     assert any("nope.tags" in p for p in problems)
 
@@ -234,3 +234,26 @@ def test_removed_paths_are_sorted_on_disk_and_added_keeps_order(tmp_path):
     stored = json.loads(curated_path(run.article).read_text())
     assert stored["removed"] == [{"path": "k[0]", "reviewer": "me"}, {"path": "tags[1]"}]
     assert [a["value"] for a in stored["added"]] == ["b", "a"]
+
+
+def test_a_source_on_a_missing_property_is_a_problem(tmp_path):
+    run = make_run(tmp_path, {"article_id": "a"})
+    _put(run, values={"z": {"value": 1, "source": TEST_RUN_ID}})
+    assert any("z" in p and "source" in p for p in validation_problems(run.article))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(values={".t": {"value": 1}}),
+        dict(values={"tags[01]": {"value": 1}}),
+        dict(removed=[{"path": "tags[01]"}]),
+        dict(added=[{"list": ".tags", "value": 1}]),
+        dict(added=[{"list": "a.tags[00]", "value": 1}]),
+    ],
+)
+def test_a_path_must_be_in_canonical_form(tmp_path, change):
+    run = make_run(tmp_path, {"article_id": "a"})
+    _put(run, **change)
+    with pytest.raises(ReviewCorruptError, match="canonical"):
+        read_curated(run.article)
