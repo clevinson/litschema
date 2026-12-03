@@ -100,12 +100,12 @@ prepare them, then extract them on the current schema.
 | Pilot one paper | Phase C | prepared text |
 | Extract the rest | Phase D | a pilot the user has checked |
 | Re-extract one paper | the extract-article skill; if a subagent runs it, publish as in Phase D.2 | prepared text |
-| Switch a paper's active run | `litschema runs list <id>`, then `litschema runs activate <id> <run-id>` | two or more runs |
+| Switch a paper's active run | `litschema runs list <id>`, then `litschema runs activate <id> <run-id>` | two or more runs; for a reviewed paper, see Consequences |
 | Fix bibliographic metadata | `litschema meta sync <id>` from the DOI, or `litschema meta set <id> --source manual` with the fields the user gives | an assembled paper |
 | Grade | `litschema grade --all`, or `litschema grade <id>` | published runs |
 | Review | `litschema verify` | published runs |
 | Export | `litschema export -f csv -o data.csv --audit-output audit.jsonl` | published runs |
-| Compare runs, or report on values | `litschema export -o data.jsonl --values-output values.csv --all-runs`, then read `values.csv`: one row per value with its run, model, cited lines, basis, grade and review state | published runs |
+| Compare runs, or report on values | `litschema export -o data.jsonl --values-output values.csv --all-runs`, then read `values.csv`: one row per value with its run, model, cited lines, basis, grade and review state (only for the reviewed run, once a paper has a review) | published runs |
 | Check where things stand | `litschema status` | nothing |
 | Update skills | `litschema skills install --project --force` | nothing |
 | Change the litschema version | install that version, set `litschema_version` in `litschema.yaml`, then update skills | the user's request |
@@ -115,9 +115,9 @@ prepare them, then extract them on the current schema.
 State these as facts when a request departs from the order.
 
 - **Schema change after any paper is reviewed:** every published run becomes
-  stale. Re-extracting creates new runs without the existing reviews, which
-  stay attached to the old runs; carrying reviews forward isn't built yet.
-  Nothing is deleted.
+  stale. `export` refuses them without `--allow-stale`. Re-extracting a
+  reviewed paper doesn't change that: its review stays on the old run, and
+  moving a review to another run isn't built yet. Nothing is deleted.
 - **Schema change after the batch, before review:** every published run
   becomes stale, and each paper needs re-extracting to use the new fields.
 - **Batch without a pilot:** a schema problem repeats in every paper and is
@@ -126,10 +126,12 @@ State these as facts when a request departs from the order.
   values.
 - **Export before review is finished:** the export includes unreviewed
   values; the audit file marks each paper's review status.
-- **Re-extracting a reviewed paper:** the new run becomes active and is
-  compared with the approved values. Approved list elements have no link to
-  the new run, so `export` refuses the paper until they are linked or
-  `litschema runs activate` switches back.
+- **Re-extracting a reviewed paper:** the new run is published but not
+  activated. The review and `export` stay on the run that was reviewed. To
+  review the new run, the user undoes every decision on the paper in the review
+  app, then you run `litschema runs activate`.
+- **Activating another run of a reviewed paper:** the review app shows that run
+  view only, and `grade` grades it. `export` still uses the reviewed run.
 - **Changing the litschema version:** commands and skills then run under that
   version. The changelog lists breaking changes for the versions in between.
 
@@ -142,15 +144,14 @@ traces to its source and to a person who checked it.
   grades). Corrections go in the review app; new values come from
   re-extracting.
 - **Never approve a value yourself.** `curated.json` holds what a person
-  approved. Edit it only when the user asks for a specific change, such as
-  renaming a path after a schema change, then run `litschema validate` and
-  report what it says.
+  approved. Edit it only when the user asks for a specific change, then run
+  `litschema validate` and report what it says.
 - **Never publish an extraction that failed validation.** Fix it and validate
   again, or record the paper as failed.
 - **Never let a subagent publish, and never name a model you didn't choose**
   (Phase D.2).
 - **Never invent a value or a citation.** A value the paper doesn't support
-  stays out; the user can add it in the review app.
+  stays out; the user can add a simple value in the review app.
 
 ## Where are we? (silent)
 
@@ -283,11 +284,13 @@ Tell the user in one line when their papers are in and ready.
    Either way, ask them to check this first paper against the PDF: do the
    fields fit? is anything missing or forced?
 3. If the schema needs work: revise `schema/extraction.yaml` +
-   `domain_context.md`, re-validate (Phase A.5), re-extract this one paper,
-   and re-check. Re-extracting publishes a new run and makes it active; the
-   previous run stays on disk, so nothing is lost if the new one is worse
-   (`litschema runs list` shows both, `runs activate` picks). Loop until
-   they're satisfied; changes are cheap now and expensive after the batch.
+   `domain_context.md`, re-validate (Phase A.5), re-extract this one paper, and
+   re-check. Re-extracting publishes a new run and, if the paper has no review
+   yet, makes it active. If they saved any decision on this paper, see
+   "Re-extracting a reviewed paper" under Consequences. The previous run stays
+   on disk (`litschema runs list` shows both, `runs activate` picks). Loop
+   until they're satisfied; changes are cheap now and expensive after the
+   batch.
 
 ## Phase D: the rest
 
@@ -326,10 +329,10 @@ Tell the user in one line when their papers are in and ready.
 
 Tell the user, briefly:
 
-- The review app is where they work (already running if you launched it in
-  the pilot; otherwise `litschema verify`). The header shows what each paper
-  IS (verified when fetched by DOI, editable otherwise); the body is per-field
-  accept / edit / sign-off of what it SAYS.
+- The review app is where they work (already running if you launched it in the
+  pilot; otherwise `litschema verify`). The header shows what each paper IS
+  (verified when fetched by DOI, editable otherwise); the body is per-field
+  accept / edit / remove / add of what it SAYS.
 - Optional: `litschema grade --all` has a second model check each value
   against its cited lines. It runs through Claude Code or Codex under their
   own login; `--model` picks a cheaper model. The review app then marks

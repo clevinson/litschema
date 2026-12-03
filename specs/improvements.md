@@ -5,8 +5,7 @@ capability specs. NOT current-truth documentation: each item is a suggested
 change, ordered by priority within its group. Delete entries as they land
 (this file is the one exception to the append-only rule — it is a to-do
 list, not a record). Alpha policy forbids runtime compatibility shims for
-pre-release formats; run-to-run review reconciliation is a current product
-workflow, not legacy-format support.
+pre-release formats.
 
 Approved MVP obligations live in the capability specs for article store,
 reviews, refinement, verifier, and explore. This backlog must not restate them.

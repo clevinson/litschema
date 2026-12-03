@@ -255,49 +255,47 @@ and treating a self-typed identifier as equivalent to Git history, which it is
 not — it carries no timestamp and nothing verifies it.
 
 
-## 2026-11-28 — A curated file per article replaces the run-bound overlay
+## 2026-12-03 — One curated file per article, based on one run
 
-**Context:** `review.json` lives inside one run and stores a verification as
-an empty entry, so the approved value exists only as long as that run does and
-the reviewed dataset is never a file anyone can read. Positional array paths
-tie every entry to one run's ordering. Most of the overlay's rules exist to
-work around that: array tombstones, appends past the raw length, terminal
-container overrides, the canonical frontier, and review transfer between runs.
-No project holds reviews that need keeping, so a format change costs nothing
-now and a migration later.
+**Context:** `review.json` lives inside one run. It marks a value as verified
+without storing the value, so nobody can read the reviewed data from that file
+alone, and a re-extraction starts with no review.
 
-**Decision:** each article has one `curated.json` holding only what a person
-approved: values at leaf paths, and list elements with a permanent ID and
-links to their position in each run. Runs and the curated file are the two
-records; review state, progress, and exports are derived by comparing them.
-litschema never writes the curated file on its own. A person accepts or
-corrects a value, and adds or removes an element. Git is the history.
+An earlier design, never shipped, kept one curated file valid against every
+run at once. It needed an ID for each list item, links from each ID to its
+position in every run, and exports that stopped when a link was missing. It
+did not solve which records match between two runs.
 
-List identity follows two rules. Identity is assigned once and stored: an
-element ID is derived from the first run and position it was approved from,
-so separate clones mint the same ID. Matching a later run's elements is a
-separate step that proposes links, by declared key and then by similarity,
-and a confirmed link is stored instead of recomputed. Members of a list of
-scalars are elements too, matched on equal value: extraction cites and grades
-each member on its own lines, so each is reviewed on its own.
+**Decision:** each article has one `curated.json`, version 2, based on one run.
+Paths are positions in that run. The file holds values at leaf paths with the
+run each came from, removed list items, and added list items. The first
+decision picks the base run, and undoing the last one deletes the file. Every
+other run is view only, and the server enforces it. Publishing a run of a
+reviewed article does not activate it.
 
-This supersedes the 2026-07-14 run-bound overlay and container semantics and
-the 2026-07-25 `add` op. It reverses the 2026-07-14 rejection of leaf entries
-under an approved parent: approving a section now writes each leaf, which
-removes the frontier and subtree-unreview rules. It keeps one entry per path,
-optional attribution, and explicit corrupt state.
+litschema works out review state and exports by comparing the file with its
+base run. Accepting a section writes one entry per leaf. Members of a simple
+list are approved one by one, because extraction cites and grades each member
+on its own lines. Review notes are gone: the review app could show one and had
+no way to write one.
 
-**Rationale:** storing the value makes an approval outlive its run and lets
-a second model's run be scored against it with the same comparison used for
-a first review. Stable element IDs are how list CRDTs such as Automerge keep
-identity through inserts and deletes, and the three ways to match a list
-(by value, by key, keyless) follow Kubernetes server-side apply.
+This supersedes the 2026-07-14 run-bound overlay, its container semantics and
+review transfer, and the 2026-07-25 `add` op. It reverses the 2026-07-14
+rejection of leaf entries under an approved parent. One entry per path,
+optional attribution, and an explicit corrupt state stay.
 
-**Rejected:** seeding the curated file with a full copy of a run, which puts
-machine values in the person's file and leaves two copies of every unreviewed
-value; a separate file for provenance, which a partial document gains nothing
-from; random element IDs, which duplicate an element approved in two clones;
-natural keys as element IDs, which break when a person corrects the key;
-recomputing matches on each load, which lets a correction change which
-elements pair up; and approving a list of scalars as one value, which would
-drop the per-member citations and grades every run already records.
+**Rationale:** runs never change, so a position in one run is already a stable
+address. Storing the value lets a person read the reviewed dataset in one file.
+One base run means litschema never has to guess that two records are the same.
+The file has both the run and the position, so a script can convert it to
+element IDs later.
+
+**Rejected:** element IDs with origins linking each element to every run, which
+need matching, link repair and blocked exports; overlay copies bound to each
+run, which leave a review behind on re-extraction; seeding the curated file
+with a full copy of a run, which puts machine values in the person's file and
+keeps two copies of every unreviewed value; approving a simple list as one
+value, which drops the citation and grade each member has; converting old
+`review.json` files, since no project holds reviews that need keeping; and
+activating the new run of a reviewed article, which would make every
+re-extracted article view only.

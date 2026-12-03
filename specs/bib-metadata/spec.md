@@ -9,8 +9,9 @@ extraction). Introduced by PR #15 (`feat/bib-metadata`).
 ## Data model
 
 Each article's `data/papers/<id>/article-metadata.json` manifest has two
-layers. Extraction, reasoning, and review belong to the selected immutable run
-(`specs/article-store/spec.md`):
+layers. Extraction and reasoning belong to an immutable run
+(`specs/article-store/spec.md`), and the review to the article's `curated.json`
+(`specs/reviews/spec.md`):
 
 | data layer | location or keys | writer |
 |---|---|---|

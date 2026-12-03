@@ -69,34 +69,32 @@ run is the current one.
 
 ## `curated.json`
 
-One file per article, holding what a person approved. `values` has one entry
-per approved value, with the run it was approved from. `elements` gives each
-list element a permanent ID and links it to its position in a run, so paths
-do not depend on one run's ordering. A removed element is marked, and an
-element a person added carries its whole value.
+One file per paper, holding what a person decided. `run` names the base run,
+and every path is a position in that run.
 
 ```json
 {
-  "version": 1,
-  "elements": {
-    "experiments[kfqzmbtx]": {
-      "origins": [{"run": "01J2Q4Y7…", "path": "experiments[0]"}]
-    },
-    "experiments[pdwhcvsa]": {
-      "origins": [{"run": "01J2Q4Y7…", "path": "experiments[1]"}],
-      "removed": true
-    }
-  },
+  "version": 2,
+  "run": "RUN_1",
   "values": {
-    "site_name": {"value": "Nsukka Research Farm", "source": "01J2Q4Y7…"},
-    "experiments[kfqzmbtx].ph": {
-      "value": 6.5, "source": "01J2Q4Y7…",
-      "note": "table 2 corrects the prose"
-    }
-  }
+    "focus_areas[0]": {"value": "soil_health", "source": "RUN_1"},
+    "site.country": {"value": "Canada", "source": "RUN_1"},
+    "tillage": {"value": "no_till"},
+    "treatments[2].rate": {"value": null, "source": "RUN_1"}
+  },
+  "removed": [{"path": "focus_areas[1]"}, {"path": "treatments[3]"}],
+  "added": [{"list": "focus_areas", "value": "agronomic"}]
 }
 ```
 
-Review state is not stored. A value is verified when the run's value equals
-the approved one and corrected when it differs, for whichever run you compare.
-`litschema validate` checks the file after a hand edit.
+- `values` holds approved and corrected values. `null` means the paper doesn't
+  report it. `source` is the run the value was reviewed on. A field a person
+  filled in has none, like `tillage` here.
+- `removed` lists the list items a person removed.
+- `added` lists the items a person added. They follow the run's own items, in
+  the order shown, and have no `source`.
+- `reviewer` is optional on any entry.
+
+Review state is not stored. A value is verified when it equals the base run's
+value and corrected when it differs. litschema deletes a file with no
+decisions. After a hand edit, run `litschema validate`.

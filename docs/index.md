@@ -15,7 +15,8 @@ it:
 - **An independent grader.** A second model checks each value against its
   evidence and gives the probability that the value is correct.
 - **Human review.** You verify, correct, or remove each value in a local web
-  app. Your review is stored as plain JSON beside the run it reviews.
+  app, and add simple ones the run missed. Each paper's review is one plain
+  JSON file.
 
 ![The overview: each paper's status, flags, and review progress](assets/overview.png)
 

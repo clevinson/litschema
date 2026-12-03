@@ -56,38 +56,55 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 - `review.json` inside a run is no longer read, and litschema does not
   convert it. Reviews made with earlier versions need redoing.
+- Publishing a new run of a reviewed paper no longer activates it. The paper
+  keeps the run its review is based on. Other runs of it are view only in the
+  review app, and the server refuses decisions on them.
+- Review notes are gone. The review endpoints no longer take a `note`. The
+  extractor's notes stay.
 
 ### Added
 
+- Each paper's review is one `curated.json`, based on one run. It holds the
+  values a person approved, corrected, removed or added, and the run each
+  approved value came from. The first decision picks the run. Undoing the last
+  one deletes the file and frees the paper.
+- The review app reviews simple lists item by item. A checkmark beside a list's
+  name accepts what is left. A removed item stays crossed out and can be
+  restored.
+- The review app has Add item, for simple lists, and Add field, for simple
+  fields the run left out.
+- `litschema validate` checks every curated file and lists approved values
+  that no longer fit the schema.
 - `litschema export --values-output PATH` writes one row per value: article,
   run, model, path, value, review state, approved value, basis, cited lines,
   the extractor's note, grade band and confidence, and reviewer. `--all-runs`
-  covers every published run of each paper, each scored against the approved
-  values.
+  covers every published run of each paper. Once a paper has a review, only
+  the run it is based on has a review state.
 - A graded paper shows a counter of unreviewed values the grader flagged,
   beside the review progress. Each click jumps to the next flagged value in
   document order, opening its section if collapsed.
-- Review is stored in one `curated.json` per article, holding the values a
-  person approved. Each list element gets a permanent ID linked to its
-  position in a run, so an approval no longer depends on one run's ordering.
-  Review state is derived by comparing the curated file with a run: activate
-  a second model's run and the review app shows where it matches the approved
-  values and where they correct it.
-- `litschema validate` checks every curated file: paths, links to runs, and
-  element IDs. It lists approved values that no longer fit the schema.
-- `litschema export` refuses an article whose approved list elements have no
-  link to the active run, since exporting both sets could count an element
-  twice. `--allow-unlinked` writes both and marks them in the audit sidecar.
+- The review endpoints take an optional `expected` value, and refuse a change
+  to an added item that has moved.
 
 ### Changed
 
-- A schema change no longer drops approved values. Export leaves out the
-  ones that no longer fit and says how many.
+- `export` and `mcp` read the run a review is based on, and the active run for
+  other papers. `status` counts review decisions the same way. After upgrading,
+  run `litschema mcp --rebuild` once.
+- A broken `curated.json`, or one whose run is missing, blocks its paper.
+  `export` and `mcp` stop and name the paper. `status` and `runs list` report
+  it and continue.
+- A schema change no longer drops approved values from the review. Export
+  leaves out the ones that no longer fit and says how many. The run's own
+  values do not replace them.
+- A refused export leaves the earlier output files as they were.
+- Blank corrections are refused. Clearing an object that holds an
+  identifier is refused.
 - Identifier slots are reviewed and counted like any value. Only the root
   record's identifier, the article's ID, is skipped.
-- Accepting a section writes one entry per value. A note goes on one value.
+- Accepting a section writes one entry per value.
 - The review endpoints moved from `/api/annotations/` to `/api/curation/`.
-  The audit sidecar gains `unlinked` and `unfit`.
+  The audit sidecar gains `unfit`.
 
 ## [0.1.3] — 2026-12-02
 

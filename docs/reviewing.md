@@ -39,7 +39,30 @@ Select a value to see its evidence:
 
 Then **verify** the value, **correct** it with a typed editor, or **remove**
 it. Free text edits in a box that grows with the value; Shift+Enter adds a
-line break. Each action writes one entry to the article's `curated.json`.
+line break. The review app saves each decision in the paper's `curated.json`.
 Press `Esc` to go back to the overview.
+
+### Lists and missing values
+
+Each item in a simple list, such as words or numbers, has its own checkmark.
+The checkmark beside the list's name accepts what is left and keeps your
+corrections. Checking the last item means nothing is missing from the list.
+
+A removed item stays crossed out, and you can restore it. Press **Add item** to
+add to a simple list, or **Add field** to fill in a simple field the run left
+out. The review app refuses blank items and items already in the list.
+
+The review app can't add or remove a whole record yet. It also can't mark an
+empty list, or a field the run left out, as truly empty.
+
+### One run per review
+
+Your first decision on a paper ties its review to that run. If another run is
+active, the page is view only and shows the `litschema runs activate` command
+that brings the reviewed run back. Undo every decision to free the paper for
+another run.
+
+If the paper's `curated.json` is broken, a banner gives the reason and the page
+is view only until you fix or remove the file.
 
 ![Review flow](assets/review.gif)
