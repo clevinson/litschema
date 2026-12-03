@@ -1,6 +1,6 @@
 # Quickstart
 
-Litschema requires Python 3.13+, [uv](https://docs.astral.sh/uv/), and a
+Litschema requires Python 3.13 or 3.14, [uv](https://docs.astral.sh/uv/), and a
 coding agent set up with your subscription or an API key.
 
 ## Supported coding agents
@@ -66,7 +66,8 @@ models:
 
 `--harness` and `--model` override that setting for one run. The grader bills
 the way that coding agent does: your subscription, or an API key or gateway
-set in your shell. `grade` says which before it starts.
+set in your shell. With Claude Code, `grade` prints a note first when a key in
+your shell will bill the API.
 
 ## Review
 

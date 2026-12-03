@@ -10,8 +10,8 @@ it:
 - **Cited lines.** Every value points at the lines of the paper it came from,
   and validation rejects citations to lines that don't exist.
 - **Provenance.** Each extraction run is immutable and records the hashes of
-  its inputs (PDF, prepared text, schema, prompt) and the model that produced
-  it.
+  its inputs (PDF, prepared text, schema, prompt) and, when known, the model
+  that produced it.
 - **An independent grader.** A second model checks each value against its
   evidence and gives the probability that the value is correct.
 - **Human review.** You verify, correct, or remove each value in a local web

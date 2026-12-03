@@ -13,7 +13,7 @@ litschema extracts structured data from scientific papers into a
 - the lines of the paper it came from;
 - how it was derived (stated, converted, normalized, calculated, inferred, or
   assumed);
-- the model and inputs that produced it, hashed;
+- hashes of the inputs that produced it, and the model when known;
 - a second model's probability that it's correct;
 - your verdict, once you've reviewed it.
 
@@ -58,8 +58,8 @@ data/papers/<article-id>/
     review.json                your verdicts
 ```
 
-Published runs never change, so a review stays valid; re-extracting adds a new
-run beside the old one. PDFs and the text converted from them stay out of git.
+Published runs never change; re-extracting adds a new run beside the old one
+and leaves its review alone. PDFs and the text converted from them stay out of git.
 
 ![The overview: status, flags, and review progress per paper](https://raw.githubusercontent.com/clevinson/litschema/main/docs/assets/overview.png)
 
@@ -68,7 +68,7 @@ run beside the old one. PDFs and the text converted from them stay out of git.
 - **The coding agent extracts; litschema checks.** Validation rejects fields
   your schema doesn't define and citations to lines that don't exist.
 - **A second model grades** each value against its cited lines, and the review
-  app shows flagged values first. You can choose the grader's harness and
+  app marks the doubtful ones. You can choose the grader's harness and
   model. In an 18-paper pilot, 85% of stated values scored 0.9 or higher
   and 29% of inferred values scored below 0.6.
 - **You review in your browser.** The review app runs locally and records each

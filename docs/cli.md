@@ -39,5 +39,6 @@ project to the installed litschema version; see Upgrading in the README.
 
 ## Exit codes
 
-`0` success, `1` failure, `2` usage error, `3` the project's
+`0` success, `1` failure, `2` usage error or an export refused because a run
+is on an older schema, `3` the project's
 `litschema_version` pin doesn't match the installed version.

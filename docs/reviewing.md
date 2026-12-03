@@ -4,7 +4,9 @@
 litschema verify
 ```
 
-The review app runs on `127.0.0.1` only and loads nothing from the network.
+The review app runs on `127.0.0.1` only, and its pages load nothing from the
+network. It goes online only to look up an ORCID iD or fetch a paper's metadata
+by DOI.
 
 ## Overview
 

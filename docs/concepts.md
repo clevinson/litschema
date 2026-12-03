@@ -1,5 +1,22 @@
 # Concepts
 
+## The pipeline
+
+```text
+LinkML schema -> generated JSON Schema -> runs (values + cited lines) -> your decisions -> export
+```
+
+Your LinkML schema is the source. litschema generates a JSON Schema from it
+and validates every extraction against that. A run holds a model's candidate
+values and the lines it cites for each; nothing edits a run after it is
+published. A grade is a second model's score for a value. Your decisions
+(verify, correct, remove) are saved separately from the extracted values, and
+exports are built from the active run with your decisions applied.
+
+A cited line shows where a value came from. It doesn't show that the value
+answers the question the field asks, or that nothing was left out. Those are
+what review is for.
+
 ## One folder per paper
 
 ```text
@@ -26,10 +43,10 @@ See [What goes in git](git.md).
 
 Re-extracting a paper creates a new run beside the old one; nothing gets
 overwritten. `run.json` records the SHA-256 of the prepared text, the domain
-context, the prompt (skill), and the schema, plus the model, effort, and
-litschema version that produced the run. Publishing refuses if `article.md` no
-longer matches the conversion record. A review belongs to one run, so it can't
-go stale.
+context, the prompt (skill), and the schema, plus the litschema version and,
+when known, the model and effort that produced the run. Publishing refuses if `article.md` no
+longer matches the conversion record. A review belongs to one run, so
+re-extracting doesn't change it.
 
 The project can move on from a run: the schema changes, or `article.md` is
 re-converted. litschema reports both: the review app marks the article and
@@ -64,7 +81,7 @@ probability into bands:
 | band | confidence |
 |---|---|
 | high | ≥ 0.9 |
-| check | 0.6 to 0.9 |
+| medium | 0.6 to 0.9 |
 | low | < 0.6 |
 | can't verify | no score |
 
@@ -76,16 +93,18 @@ scored low. Grades sit beside the run and never change the extraction.
 
 Bibliographic fields fetched from a DOI registry are marked with their source
 and locked. litschema may replace a machine-written value with registry data;
-it never overwrites a human edit without asking. Papers without a DOI work the
+it overwrites a human edit only when you sync that paper from its DOI or pass
+`--force`. Papers without a DOI work the
 same way.
 
 ## Schemas
 
 You define the extraction schema in LinkML YAML, and it marks its root class
-with `tree_root: true`. Validation is closed-world: litschema rejects any field
-the schema doesn't define. `litschema mcp` (experimental) builds a DuckDB
-database from the schema and the reviewed data and serves it read-only over
-MCP.
+with `tree_root: true`. litschema generates a JSON Schema from it with LinkML's
+generator and validates against that. Validation is closed-world: litschema
+rejects any field the schema doesn't define. `litschema mcp` (experimental)
+builds a DuckDB database from the schema and the active runs, with your
+corrections applied, and serves it read-only over MCP.
 
 ## Known limits
 
