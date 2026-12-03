@@ -52,6 +52,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-02
+
+### Breaking changes
+
+- The `check` grade band is now `medium`, in grade files, `grade` output and
+  the review app. The grading rubric changed too, so `grade --all` regrades
+  every run graded before 0.1.3. Reviews load unchanged.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
+- The `litschema-onboard` skill is now `litschema` (`/litschema` in Claude
+  Code, `$litschema` in Codex). It starts from wherever the project stands:
+  schema design on a first run, then preparing and extracting new papers,
+  grading, and review. In existing projects, run
+  `litschema skills install --project --force` and delete the old
+  `litschema-onboard` skill folders. ([#38](https://github.com/clevinson/litschema/pull/38))
+- Project skills are gitignored: the pinned litschema version already fixes
+  their text, and each collaborator installs them for their own coding
+  agent. In existing projects, run `git rm -r --cached` on
+  `.claude/skills/<skill>` and `.agents/skills/<skill>` for litschema's
+  skills to stop tracking them. The version pin checks every project copy.
+  ([#34](https://github.com/clevinson/litschema/pull/34))
+- `litschema export` exits 2 on a project whose active runs were extracted
+  against an older schema. Re-extract those articles, or pass
+  `--allow-stale`. ([#41](https://github.com/clevinson/litschema/pull/41))
+
 ### Added
 
 - `litschema export` refuses to write when an active run was extracted against
@@ -60,54 +84,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   audit sidecar's new `drift` key says why each article is stale. Before this,
   a renamed slot made export exit 0 with the value and its reviewer correction
   missing from the CSV.
+  ([#41](https://github.com/clevinson/litschema/pull/41))
 - The review app marks articles whose `article.md` changed after their run
   was extracted, in the overview and beside the Extraction Review heading,
-  since their line citations may point at other lines now. `/api/articles`, `/api/markdown` and
-  `/api/rendered` carry `source_drift`. `litschema status` reports the count.
+  since their line citations may point at other lines now. `/api/articles`,
+  `/api/markdown` and `/api/rendered` carry `source_drift`. `litschema status`
+  reports the count.
+  ([#41](https://github.com/clevinson/litschema/pull/41),
+  [#44](https://github.com/clevinson/litschema/pull/44))
 - `litschema assemble` recognises the same PDF under another filename and
   reports the article that already holds it, instead of creating a second
   article with the same content hash.
+  ([#41](https://github.com/clevinson/litschema/pull/41))
 - `litschema grade` can run through Codex (`codex exec`) with GPT models as
   well as Claude Code. Pin the harness and model with `models.grade` in
   `litschema.yaml`; `--harness` and `--model` override it. `init` writes
   Claude Code with Sonnet. Codex needs a model set, gets cited figures as
   attached images, and records usage but no cost.
+  ([#33](https://github.com/clevinson/litschema/pull/33))
 - `litschema export --audit-output PATH` writes one JSONL record per article:
   DOI, run, model, litschema version, schema hash, review status (`complete`,
   `partial`, `unreviewed`) with counts, the current grade's flags, and the
   review entries. Data rows keep the schema's shape.
+  ([#30](https://github.com/clevinson/litschema/pull/30))
 - Sections in the review app's Audit table collapse. A collapsed section shows
   a one-line summary: field count, verified, edited, unreviewed, and grader
   flags. A section whose fields are all reviewed starts collapsed. One you
   finish during a visit collapses when you select a field outside it.
   Previous and Next open a collapsed section to reach its field.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
 - Free-text fields edit in a box that wraps and grows with the value. Enter
   saves, Shift+Enter adds a line break. Value cells keep line breaks.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
+- A docs page on what goes in git: the files a project commits and the ones
+  `init` ignores. ([#32](https://github.com/clevinson/litschema/pull/32))
 
 ### Changed
 
 - The `extract-article` skill writes reasoning paths in the canonical form,
   `experiments[0].ph` with no leading dot. Older runs with a leading dot stay
   valid.
+  ([#41](https://github.com/clevinson/litschema/pull/41))
 - litschema requires Python 3.13 or 3.14. `onnxruntime`, which PDF conversion
   needs, has no wheels for 3.15 yet, and uv picks the newest Python it can.
+  ([#40](https://github.com/clevinson/litschema/pull/40))
 - The Claude Code grader no longer removes `ANTHROPIC_API_KEY`,
   `ANTHROPIC_AUTH_TOKEN`, or `ANTHROPIC_BASE_URL` from its environment. It
   pays the way your `claude` does, like extraction, so API-key and gateway
   users can grade. `grade` prints a note when a key will bill the API.
-- The grading rubric no longer names Claude Code's Read tool, so its hash
-  changed: `grade --all` regrades runs graded before this release.
-- The `litschema-onboard` skill is now `litschema` (`/litschema` in Claude
-  Code, `$litschema` in Codex). It starts from wherever the project stands:
-  schema design on a first run, then preparing and extracting new papers,
-  grading, and review. In existing projects, run
-  `litschema skills install --project --force` and delete the old
-  `litschema-onboard` skill folders.
+  ([#36](https://github.com/clevinson/litschema/pull/36))
 - The `litschema` skill follows the user's request. A task that departs from
   the usual order (a schema change after review, a batch without a pilot) gets
   one message on what happens and a confirming question, then the skill does
   what the user decides. It still refuses to hand-edit published runs, publish
   an extraction that failed validation, or invent values.
+  ([#38](https://github.com/clevinson/litschema/pull/38))
 - `init` and `skills install --project` set the project up for each coding
   agent whose config folder exists, as roborev does: `~/.claude` (or
   `$CLAUDE_CONFIG_DIR`) for Claude Code, `~/.codex` (or `$CODEX_HOME`) or
@@ -116,33 +147,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   `.claude/skills/` for Claude Code, `.agents/skills/` for Codex. For Codex,
   `init` also writes `.codex/config.toml` allowing network access so DOI
   lookups work.
+  ([#34](https://github.com/clevinson/litschema/pull/34))
 - `skills install --local` is now `skills install --project` (`--local` still
   works), matching the project/user scopes other agent tools use.
-- Project skills are gitignored: the pinned litschema version already fixes
-  their text, and each collaborator installs them for their own agent. In
-  existing projects, run `git rm -r --cached` on `.claude/skills/<skill>` and
-  `.agents/skills/<skill>` for litschema's skills to stop tracking them. The
-  version pin checks every project copy.
+  ([#34](https://github.com/clevinson/litschema/pull/34))
 - Global installs honor `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME`. For Codex they
   use `~/.codex/skills`, or `~/.agents/skills` when only `~/.agents` exists.
+  ([#34](https://github.com/clevinson/litschema/pull/34))
 - When a project already has a `.codex/config.toml` without network access,
   `init` and `skills install --project` leave it alone and warn that DOI
   lookups will fail inside Codex.
+  ([#34](https://github.com/clevinson/litschema/pull/34))
 - Docs, `init`'s next steps, and the onboarding skill name Claude Code and
   Codex instead of Claude Code alone.
+  ([#34](https://github.com/clevinson/litschema/pull/34))
 - A run published from a Codex shell records `harness: codex` and its version
   from `CODEX_VERSION`.
+  ([#34](https://github.com/clevinson/litschema/pull/34))
 - `export` help and docs say what it writes: every value with review
   corrections applied, including unreviewed ones. It prints how many articles
   are fully, partly, and not reviewed.
-
+  ([#30](https://github.com/clevinson/litschema/pull/30))
 - The document pane's Rendered tab is called Markdown. It shows the formatted
   text, or raw lines when a document can't be rendered.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
 - The evidence box groups what the extraction said under "Extraction" and
   shows the grade in a separate "Independent grader" block that names the
   grader model and is ruled in its band colour.
-- The `check` grade band is now `medium`, in grade files, `grade` output and
-  the review app. Grade files from earlier versions need regrading.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
 
 ### Removed
 
@@ -150,8 +182,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   fields out of their experiments and sections, so related values were read
   apart. Fields keep document order; the Flags column and chip on the overview
   still find graded documents with flags.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
 - The Raw lines tab. The rendered view replaces it; raw lines still show when
   a document can't be rendered.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
 
 ### Fixed
 
@@ -160,10 +194,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   `~~`; `prepare-text` now strips the markers and keeps the text. Re-run
   `prepare-text --force` to regenerate affected articles. Line numbers don't
   change, but the prepared-text hash does.
+  ([#43](https://github.com/clevinson/litschema/pull/43))
 - The version-pin error suggests `uv tool install litschema==<pin>` only when
   the pin is a release. For a dev-build pin it says the build isn't on PyPI.
   Its other option now works in either direction and includes the skills
   reinstall, so the skills check doesn't stop the next command.
+  ([#31](https://github.com/clevinson/litschema/pull/31))
+
+### Internal
+
+Test and build changes with no effect on what the tool does.
+
+- Tests pass when the checkout sits inside another git repository: the
+  repo check honors `GIT_CEILING_DIRECTORIES`. ([#41](https://github.com/clevinson/litschema/pull/41))
+- CI pins Python 3.13. ([#40](https://github.com/clevinson/litschema/pull/40))
+- The browser flow test covers collapsing sections, multiline edits and the
+  grader block. ([#43](https://github.com/clevinson/litschema/pull/43))
 
 ## [0.1.2] — 2026-10-05
 

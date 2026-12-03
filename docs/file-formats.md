@@ -38,7 +38,7 @@ Written by litschema when it publishes a run. The agent never writes this file.
     "harness": "claude-code", "harness_version": "2.1.219",
     "provider": "anthropic", "model": "claude-opus-5", "effort": "high"
   },
-  "litschema": {"version": "0.1.2", "source": "release"},
+  "litschema": {"version": "0.1.3", "source": "release"},
   "conversion": {
     "tool": "pymupdf4llm", "tool_version": "1.28.2",
     "pdf_sha256": "sha256:5e0a…", "text_sha256": "sha256:c41d…"
