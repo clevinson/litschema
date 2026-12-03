@@ -670,7 +670,7 @@ def test_unfit_added_items_are_named_by_position_and_left_out(tmp_path) -> None:
         SCHEMA.replace("      tags:\n", "      tags:\n        range: Tillage\n"),
     )
     unfit = unfit_entries(read_curated(run.article), moved)
-    assert set(unfit) == {"added[0]", "added[2]"}
+    assert set(unfit) == {"added:0", "added:2"}
     effective = effective_extraction(run, unfit=set(unfit))
     assert effective["counts"] == [4]
     assert "tags" not in effective
@@ -682,7 +682,7 @@ def test_an_item_of_a_field_that_is_no_longer_a_list_is_unfit(tmp_path) -> None:
     _, moved = _schema_run(
         tmp_path, SCHEMA.replace("      tags:\n        multivalued: true\n", "      tags: {}\n")
     )
-    assert "added[0]" in unfit_entries(read_curated(run.article), moved)
+    assert "added:0" in unfit_entries(read_curated(run.article), moved)
 
 
 def test_an_unfit_correction_does_not_bring_the_runs_item_back(tmp_path) -> None:

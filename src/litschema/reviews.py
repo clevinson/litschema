@@ -555,8 +555,10 @@ def effective_extraction(
         new_values.setdefault(tuple(parent), {})[name] = copy.deepcopy(entry["value"])
     added: dict[str, list] = {}
     for index, entry in enumerate(curated.added):
-        if f"added[{index}]" not in skip:
+        if _added_key(index) not in skip:
             added.setdefault(entry["list"], []).append(copy.deepcopy(entry["value"]))
+    # Blank lists whose added items are all left out.
+    emptied = {e["list"] for e in curated.added if review.is_blank(e["list"])} - set(added)
     for path, items in added.items():
         if review.is_blank(path):
             *parent, name = parse_path(path)
@@ -567,7 +569,7 @@ def effective_extraction(
         for part, child in pairs:
             child_parts = (*parts, part)
             path = format_path(child_parts)
-            if path in curated.removed:
+            if path in curated.removed or path in emptied:
                 continue
             entry = curated.values.get(path)
             if entry is None:
@@ -633,6 +635,11 @@ def review_progress(
     }
 
 
+def _added_key(index: int) -> str:
+    """The unfit key of an added entry, which no value path can equal."""
+    return f"added:{index}"
+
+
 def unfit_paths(run: RunFiles, unfit: Iterable[str]) -> set[str]:
     """The run path of each of the base run's ``unfit`` entries."""
     review = _load(run)
@@ -641,19 +648,19 @@ def unfit_paths(run: RunFiles, unfit: Iterable[str]) -> set[str]:
     keys = set(unfit)
     paths = keys & set(review.curated.values)
     added = enumerate(review.added_paths())
-    return paths | {format_path(parts) for i, parts in added if f"added[{i}]" in keys}
+    return paths | {format_path(parts) for i, parts in added if _added_key(i) in keys}
 
 
 def unfit_entries(curated: Curated, schema) -> dict[str, str]:
     """Values that no longer fit the schema, with the reason for each.
 
-    Keys are value paths, and ``added[i]`` for the i-th added entry.
+    Keys are value paths, and ``added:i`` for the i-th added entry.
     """
     from .schema_resolution import check_value_against_slot, resolve_slot
 
     candidates = [(path, parse_path(path), e["value"]) for path, e in curated.values.items()]
     candidates += [
-        (f"added[{i}]", (*parse_path(e["list"]), 0), e["value"])
+        (_added_key(i), (*parse_path(e["list"]), 0), e["value"])
         for i, e in enumerate(curated.added)
     ]
     unfit: dict[str, str] = {}

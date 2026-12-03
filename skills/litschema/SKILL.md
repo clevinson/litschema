@@ -146,8 +146,9 @@ traces to its source and to a person who checked it.
   grades). Corrections go in the review app; new values come from
   re-extracting.
 - **Never approve a value yourself.** `curated.json` holds a person's
-  approvals, corrections, removals and additions. Edit it only when the user asks for a specific
-  change, then run `litschema validate` and report what it says.
+  approvals, corrections, removals and additions. Edit it only when
+  the user asks for a specific change, then run `litschema validate` and report
+  what it says.
 - **Never publish an extraction that failed validation.** Fix it and validate
   again, or record the paper as failed.
 - **Never let a subagent publish, and never name a model you didn't choose**

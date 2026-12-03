@@ -146,10 +146,10 @@ grade. A broken curated file or grade fails the export.
 value, and an `override` for a correction (`replace`), a cleared value or
 removed item (`remove`), or something a person supplied (`add`). It is empty
 for an unreviewed article. `unfit` maps each entry that no longer fits the
-schema to the reason. Its keys are value paths, and `added[i]` for the i-th
-added entry. Data output never embeds per-leaf audit
-flags. The run ID and schema hash make the sidecar reproducible against the
-local store and Git history.
+schema to the reason. Its keys are value paths, and `added:i` for the i-th
+added entry. Data output never embeds per-leaf audit flags. The run ID and
+schema hash make the sidecar reproducible against the local store and Git
+history.
 
 The `add` op is what distinguishes a human-supplied value from an agent value
 a human confirmed or corrected. No agent reasoning stands behind it, so a
@@ -182,7 +182,8 @@ Columns: `article_id`, `run_id`, `model`, `active`, `path`, `value`, `state`,
   empty for a cleared value, which reads as `corrected`.
 - An approved, corrected or added value that no longer fits the schema has no
   row, and the run's own value does not take its place. An added record with
-  one such value inside is left out whole. A removed item keeps its row.
+  one such value inside is left out whole. A removed item
+  keeps its row, even when its field is gone from the schema.
   Unreviewed values and rows of other runs are not checked.
 - `note` is the extractor's note. `active` says whether the row's run is the
   active run.

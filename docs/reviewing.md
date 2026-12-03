@@ -60,9 +60,9 @@ empty list, or a field the run left out, as truly empty.
 
 Your first decision on a paper ties its review to that run. If another run is
 active, the page is view only and shows the `litschema runs activate` command
-that brings the reviewed run back. To free the paper for
-another run, make the reviewed run active and undo every decision. Undoing
-them all deletes the review, so commit `curated.json` to git first.
+that brings the reviewed run back. To free the paper for another
+run, make the reviewed run active and undo every decision. Undoing them all
+deletes the review, so commit `curated.json` to git first.
 
 If the paper's `curated.json` is broken, a banner gives the reason and the page
 is view only until you fix or remove the file. Removing it deletes the review,

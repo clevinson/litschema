@@ -654,6 +654,77 @@ def test_an_unreviewed_value_is_not_affected(tmp_path: Path) -> None:
     assert [r["state"] for (_, p), r in rows.items() if r["article_id"] == "b"] == ["unreviewed"]
 
 
+_ADDED_SLOTS = {
+    name: f"      {name}:\n        multivalued: true\n" for name in ("added", "tags")
+}
+
+
+def _with_a_field_named_added(tmp_path: Path) -> tuple[Path, Path]:
+    from .helpers import review_test_run
+
+    project = _project(tmp_path)
+    schema = project / "schema" / "agriculture_extraction.yaml"
+    slots = "".join(_ADDED_SLOTS.values())
+    schema.write_text(schema.read_text().replace("      sample_size:\n", slots + "      sample_size:\n", 1))
+    article = _write_article(project, "a", {"article_id": "a", "added": ["x"], "tags": ["t"]})
+    review_test_run(article, {
+        "added[0]": {}, "tags[0]": {}, "tags[1]": {"override": {"op": "add", "value": "new"}},
+    }, schema=_schema(project))
+    return project, schema
+
+
+@pytest.mark.parametrize(
+    "gone, record, states, unfit",
+    [
+        (["tags"], {"added": ["x"], "tags": []}, {"added[0]": "verified"}, 2),
+        (["added"], {"added": [], "tags": ["t", "new"]},
+         {"tags[0]": "verified", "tags[1]": "added"}, 1),
+        (["added", "tags"], {"added": [], "tags": []}, {}, 3),
+    ],
+)
+def test_added_entries_are_apart_from_a_field_named_added(
+    tmp_path: Path, gone, record, states, unfit
+) -> None:
+    project, schema = _with_a_field_named_added(tmp_path)
+    text = schema.read_text()
+    for name in gone:
+        assert _ADDED_SLOTS[name] in text
+        text = text.replace(_ADDED_SLOTS[name], "", 1)
+    schema.write_text(text)
+
+    output, rows = _values(project, tmp_path)
+
+    assert json.loads((tmp_path / "out.jsonl").read_text()) == {"article_id": "a", **record}
+    assert {path: r["state"] for (_, path), r in rows.items()} == states
+    assert f"unfit: {unfit} approved value(s)" in output
+
+
+@pytest.mark.parametrize("change", ["deleted", "type"])
+@pytest.mark.parametrize("held", [{"tags": None}, {}], ids=["null", "absent"])
+def test_a_list_whose_added_items_are_all_unfit_is_left_out(tmp_path: Path, change, held) -> None:
+    from .helpers import review_test_run
+
+    project = _project(tmp_path)
+    schema = project / "schema" / "agriculture_extraction.yaml"
+    slot = _ADDED_SLOTS["tags"]
+    original = schema.read_text().replace("      sample_size:\n", slot + "      sample_size:\n", 1)
+    schema.write_text(original)
+    article = _write_article(project, "a", {"article_id": "a", "crops": None, **held})
+    review_test_run(article, {
+        "tags[0]": {"override": {"op": "add", "value": "one"}},
+        "tags[1]": {"override": {"op": "add", "value": "two"}},
+    }, schema=_schema(project))
+    new_slot = "" if change == "deleted" else slot + "        range: integer\n"
+    schema.write_text(original.replace(slot, new_slot, 1))
+
+    _, rows = _values(project, tmp_path)
+
+    # The null list with no added items stays.
+    record = json.loads((tmp_path / "out.jsonl").read_text())
+    assert record == {"article_id": "a", "crops": None}
+    assert {path: r["state"] for (_, path), r in rows.items()} == {"crops": "unreviewed"}
+
+
 def _all_rows(project: Path, tmp_path: Path) -> list[dict]:
     values = tmp_path / "values.jsonl"
     result = runner.invoke(

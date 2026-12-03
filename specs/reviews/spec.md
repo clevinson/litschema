@@ -188,6 +188,8 @@ litschema reads the curated file through the current schema.
   it, THEN the value stays in the file, is left out of the effective document,
   and is counted in a warning.
 - The run's own value does not take its place. The field is left out.
+- WHEN none of the items added to a `null` or missing list fit, THEN the list
+  is left out.
 - `litschema validate` lists each such value with the reason. The review app
   shows the count.
 
