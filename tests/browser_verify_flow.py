@@ -55,6 +55,9 @@ from playwright.sync_api import sync_playwright
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECT = REPO_ROOT / "tests" / "fixtures" / "projects" / "verifier_flow"
 
+RUN_A = "01FLOWRUN0000000000000000"
+RUN_B = "01FLOWRUN0000000000000001"
+
 failures: list[str] = []
 page_errors: list[str] = []
 # Set while the flow is deliberately aborting requests to prove that failures
@@ -100,6 +103,10 @@ class Harness:
         is_default = source.resolve() == DEFAULT_PROJECT.resolve()
         self.render_article = self._add_render_article() if is_default else None
         self.graded_article = self._add_grade() if is_default else None
+        self.values_article = self._add_values_article("zhao-2020-rotation") if is_default else None
+        self.stale_article = (
+            self._add_values_article("zuniga-2019-fallow", crops=None) if is_default else None
+        )
         self.port = free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.server: subprocess.Popen | None = None
@@ -235,6 +242,42 @@ class Harness:
             "usage": {},
         })
         return article_id
+
+    def _add_values_article(self, article_id: str, crops: tuple[str, ...] | None = ("maize", "cowpea", "<b>yam</b>")) -> str:
+        """An ungraded okafor copy with missing fields and a second, inactive run."""
+        papers = self.project / "data" / "papers"
+        dest = papers / article_id
+        shutil.copytree(DEFAULT_PROJECT / "data" / "papers" / "okafor-2023-biochar-trial", dest)
+        meta = json.loads((dest / "article-metadata.json").read_text())
+        meta["id"] = article_id
+        (dest / "article-metadata.json").write_text(json.dumps(meta, indent=2))
+        first = dest / "extraction-runs" / RUN_A
+        extraction = json.loads((first / "agent-extraction.json").read_text())
+        extraction["article_id"] = article_id
+        for name in ("site_country", "tillage"):
+            del extraction[name]
+        del extraction["crops"]
+        if crops is not None:
+            extraction["crops"] = list(crops)
+        del extraction["measurements"][0]["standard_error"]
+        (first / "agent-extraction.json").write_text(json.dumps(extraction, indent=2))
+        run_meta = json.loads((first / "run.json").read_text())
+        run_meta["article_id"] = article_id
+        (first / "run.json").write_text(json.dumps(run_meta, indent=2))
+        second = dest / "extraction-runs" / RUN_B
+        shutil.copytree(first, second)
+        (second / "run.json").write_text(json.dumps({**run_meta, "run_id": RUN_B}, indent=2))
+        return article_id
+
+    def curated(self, article: str) -> dict:
+        path = self.project / "data" / "papers" / article / "curated.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def activate(self, article: str, run_id: str) -> None:
+        from litschema.articles import ArticleFiles
+        from litschema.runs import activate_run
+
+        activate_run(ArticleFiles(self.cfg, article), run_id)
 
     def add_version_1_grade(self, article_id: str) -> None:
         """A version-1 grade (verdicts) and an old free-text note on an old run."""
@@ -741,7 +784,7 @@ def run_flow(harness: Harness) -> None:
         print("\n[section-wide verify]")
         # Regression: bulk selection required an exact per-leaf reasoning entry,
         # so a section cited once at row level rendered its control disabled.
-        toggles = page.locator("button.section-review-toggle")
+        toggles = page.locator('button.section-review-toggle[data-bulk-source="section"]')
         check("section controls present", toggles.count() > 0, f"{toggles.count()}")
         idx = next((i for i in range(toggles.count()) if not toggles.nth(i).is_disabled()), None)
         check("a section control is enabled", idx is not None)
@@ -851,6 +894,12 @@ def run_flow(harness: Harness) -> None:
         if harness.render_article:
             harness.add_version_1_grade(harness.render_article)
             version_1_grade_flow(page, base, harness.render_article)
+
+        if harness.values_article:
+            values_flow(page, harness, harness.values_article)
+            view_only_flow(page, harness, harness.values_article)
+            stale_tab_flow(page, harness, harness.stale_article)
+            broken_review_flow(page, harness, harness.stale_article)
 
         print("\n[console]")
         real = [e for e in page_errors if "favicon" not in e.lower()]
@@ -1148,7 +1197,339 @@ def version_1_grade_flow(page, base: str, article: str) -> None:
     check("and opens to show it", "Station name from the site description." in box.inner_text())
 
 
+SHOTS: Path | None = None
+
+
+def shot(page, name: str) -> None:
+    if SHOTS is not None:
+        page.locator(".panel-right").screenshot(path=str(SHOTS / f"{name}.png"))
+
+
+def open_review(page, base: str, article: str) -> None:
+    page.goto("about:blank")
+    page.goto(f"{base}/#/doc/{article}", wait_until="networkidle")
+    await_document(page)
+
+
+def add_item(page, list_path: str, text: str, key: str = "Enter") -> None:
+    page.locator(f'#panel-right [data-add-item="{list_path}"]').click()
+    page.keyboard.type(text)
+    page.keyboard.press(key)
+    page.wait_for_timeout(700)
+
+
+def add_editor(page):
+    return page.locator("#panel-right .add-row .inline-edit-input, #panel-right .add-row .inline-edit-select")
+
+
+def values_flow(page, harness: Harness, article: str) -> None:
+    global injecting_failures
+
+    print("\n[approving a whole list]")
+    open_review(page, harness.base, article)
+    panel = page.locator("#panel-right")
+    list_check = panel.locator('.field-cell button.section-review-toggle[data-path="crops"]')
+    check("a list of two or more has a checkmark beside its name", list_check.count() == 1)
+    check("a list value is shown as text, not HTML", panel.locator("td.value-cell b").count() == 0)
+    panel.locator('.row-edit-action[data-path="crops[1]"]').click(force=True)
+    page.keyboard.type("bambara")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(700)
+    check("correcting an item leaves its neighbours unchecked",
+          "status-empty" in status_class(page, "crops[0]")
+          and "status-empty" in status_class(page, "crops[2]")
+          and set(harness.curated(article)["values"]) == {"crops[1]"},
+          json.dumps(harness.curated(article).get("values")))
+    sent = []
+    page.on("request", lambda r: sent.append(r.method) if r.method == "PUT" else None)
+    list_check.click()
+    page.wait_for_timeout(900)
+    values = harness.curated(article)["values"]
+    check("the list checkmark approves what's left",
+          values.get("crops[0]", {}).get("value") == "maize"
+          and values.get("crops[2]", {}).get("value") == "<b>yam</b>", json.dumps(values))
+    check("with one request", sent == ["PUT"], str(sent))
+    check("and keeps the correction", values.get("crops[1]", {}).get("value") == "bambara"
+          and "status-flagged" in status_class(page, "crops[1]"))
+    check("every item shows its state",
+          "status-verified" in status_class(page, "crops[0]")
+          and "status-verified" in status_class(page, "crops[2]"))
+    check("and the list shows as done", "section-complete" in (list_check.get_attribute("class") or ""))
+
+    print("\n[a removed item stays, crossed out]")
+    panel.locator('.field-status[data-path="crops[1]"]').click()
+    panel.locator('.inline-edit-remove[data-path="crops[1]"]').click()
+    page.wait_for_timeout(700)
+    row = panel.locator('tr[data-path="crops[1]"]')
+    check("its row and the run's value stay", row.count() == 1 and "cowpea" in row.inner_text(),
+          row.inner_text() if row.count() else "gone")
+    check("the value is crossed out", row.locator("del").count() == 1)
+    check("the file records the removal", [e["path"] for e in harness.curated(article)["removed"]] == ["crops[1]"])
+    shot(page, "removed-item")
+    page.locator("#view-mode-data").click()
+    data_text = panel.inner_text()
+    check("the data view leaves it out", "cowpea" not in data_text and "maize" in data_text)
+    page.locator("#data-mode-json").click()
+    check("and so does the JSON view", "null" not in panel.inner_text(), panel.inner_text()[-300:])
+    page.locator("#data-mode-table").click()
+    page.locator("#view-mode-review").click()
+    restore = panel.locator('.row-clear-edit-action[data-path="crops[1]"]')
+    check("it has a visible restore control",
+          restore.get_attribute("aria-label") == "Restore item"
+          and restore.evaluate("el => getComputedStyle(el).opacity") == "1")
+    restore.click()
+    page.wait_for_timeout(700)
+    check("restoring brings it back unreviewed", row.locator("del").count() == 0
+          and "status-empty" in status_class(page, "crops[1]")
+          and not harness.curated(article).get("removed"), json.dumps(harness.curated(article)))
+
+    print("\n[adding list items]")
+    add_item(page, "crops", "sorghum")
+    added = harness.curated(article).get("added")
+    check("Enter saves an added entry", [(e["list"], e["value"]) for e in added] == [("crops", "sorghum")], json.dumps(added))
+    row = panel.locator('tr[data-path="crops[3]"]')
+    check("it appears after the run's items and reads as approved",
+          row.count() == 1 and "sorghum" in row.inner_text()
+          and "status-verified" in status_class(page, "crops[3]"))
+    check("its source column is empty", row.locator(".source-cell").inner_text().strip() == "")
+    row.locator(".value-cell").click()
+    check("selecting it shows no evidence",
+          page.locator("#source-evidence-lines").inner_text() == "No citation"
+          and page.locator("#source-evidence-reasoning").inner_text().strip() == ""
+          and page.locator("#panel-left .reasoned-highlight").count() == 0)
+    row.locator(".field-status").click()
+    page.wait_for_timeout(300)
+    check("clicking its check doesn't delete it", len(harness.curated(article)["added"]) == 1
+          and panel.locator('.inline-edit-form[data-path="crops[3]"]').count() == 1)
+    page.keyboard.press("Escape")
+    add_item(page, "crops", "never saved", "Escape")
+    check("Esc cancels", add_editor(page).count() == 0 and len(harness.curated(article)["added"]) == 1
+          and article in page.url)
+    panel.locator('[data-add-item="crops"]').click()
+    check("focus lands in the input", page.evaluate(
+        "() => document.activeElement.matches('.add-row .inline-edit-input')"))
+    check("and the input has a label",
+          "Crops" in (add_editor(page).get_attribute("aria-label") or ""))
+    shot(page, "list-add-item")
+    injecting_failures = True
+    status = page.locator("#save-status")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(700)
+    check("a blank item shows the server's message", "blank" in status.inner_text(), status.inner_text())
+    check("and keeps the editor open", add_editor(page).count() == 1)
+    page.keyboard.type("sorghum")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(700)
+    check("a repeated item shows the server's message", "already in crops" in status.inner_text(), status.inner_text())
+    check("and keeps the typed text and the focus", add_editor(page).count() == 1
+          and add_editor(page).input_value() == "sorghum"
+          and page.evaluate("() => document.activeElement.matches('.add-row .inline-edit-input')"))
+    injecting_failures = False
+    page.locator("#panel-right .add-row .inline-edit-cancel").click()
+    add_item(page, "crops", "<i>teff</i>")
+    check("markup in an added value is escaped", panel.locator("td.value-cell i").count() == 0
+          and "<i>teff</i>" in panel.locator('tr[data-path="crops[4]"]').inner_text())
+    panel.locator('.row-edit-action[data-path="crops[4]"]').click(force=True)
+    page.locator('.inline-edit-input[data-path="crops[4]"]').fill("teff")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(700)
+    check("an added item can be edited and stays added",
+          [e["value"] for e in harness.curated(article)["added"]] == ["sorghum", "teff"],
+          json.dumps(harness.curated(article)["added"]))
+    panel.locator('.row-edit-action[data-path="crops[3]"]').click(force=True)
+    panel.locator('.inline-edit-remove[data-path="crops[3]"]').click()
+    page.wait_for_timeout(700)
+    check("an added item can be deleted, and the next one moves up",
+          [e["value"] for e in harness.curated(article)["added"]] == ["teff"]
+          and "teff" in panel.locator('tr[data-path="crops[3]"]').inner_text()
+          and panel.locator('tr[data-path="crops[4]"]').count() == 0)
+    listed = next(a for a in api(harness.base, "/api/articles")["articles"] if a["article_id"] == article)
+    counts = page.evaluate("reviewStateCounts()")
+    check("the page counts fields like the server",
+          (counts["total"], counts["reviewed"]) == (listed["n_fields"], listed["n_reviewed"]),
+          f'{counts} {listed["n_fields"]} {listed["n_reviewed"]}')
+
+    print("\n[adding fields]")
+    check("a list of records has no Add item", panel.locator('[data-add-item^="measurements"]').count() == 0)
+    panel.locator('[data-add-field=""]').click()
+    options = panel.locator("[data-add-choice]")
+    names = [options.nth(i).get_attribute("data-add-choice") for i in range(options.count())]
+    check("Add field offers only the simple fields the paper lacks", names == ["site_country", "tillage"], str(names))
+    check("focus lands on the first choice", page.evaluate(
+        "() => document.activeElement.dataset.addChoice") == "site_country")
+    shot(page, "add-field-chooser")
+    page.keyboard.press("Escape")
+    check("Esc closes the chooser and stays on the document", options.count() == 0 and article in page.url)
+    panel.locator('[data-add-field=""]').click()
+    panel.locator('[data-add-choice="tillage"]').click()
+    check("an enum field offers a dropdown", add_editor(page).evaluate("el => el.tagName") == "SELECT"
+          and "no_till" in add_editor(page).inner_text())
+    check("with the focus in it", page.evaluate(
+        "() => document.activeElement.matches('.add-row .inline-edit-select')"))
+    add_editor(page).select_option("no_till")
+    add_editor(page).press("Enter")
+    page.wait_for_timeout(700)
+    entry = harness.curated(article)["values"].get("tillage", {})
+    check("the chosen field is saved with no source", entry.get("value") == "no_till" and "source" not in entry, json.dumps(entry))
+    check("and shows as an approved row", "status-verified" in status_class(page, "tillage"))
+    panel.locator('[data-add-field="measurements[0]"]').click()
+    names = [options.nth(i).get_attribute("data-add-choice") for i in range(options.count())]
+    check("a record offers only its own missing fields", names == ["standard_error"], str(names))
+    options.first.click()
+    page.keyboard.type("0.4")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(700)
+    saved = harness.curated(article)["values"].get("measurements[0].standard_error", {})
+    check("and saves it as a number", saved.get("value") == 0.4, json.dumps(saved))
+    check("a record with nothing missing has no Add field",
+          panel.locator('[data-add-field="measurements[0]"]').count() == 0)
+    page.reload(wait_until="networkidle")
+    await_document(page)
+    check("added values survive a reload", "teff" in panel.inner_text()
+          and panel.locator('tr[data-path="tillage"]').count() == 1)
+
+    print("\n[a changed schema turns Add off]")
+    schema = harness.project / "schema" / "extraction.yaml"
+    original = schema.read_text()
+    schema.write_text(original + "\n# changed\n")
+    page.reload(wait_until="networkidle")
+    await_document(page)
+    check("no Add controls", panel.locator("[data-add-item], [data-add-field]").count() == 0
+          and "teff" in panel.inner_text())
+    check("the list checkmark still works",
+          panel.locator('.field-cell button.section-review-toggle[data-path="crops"]').is_enabled())
+    schema.write_text(original)
+
+
+def view_only_flow(page, harness: Harness, article: str) -> None:
+    print("\n[another run is view only]")
+    before = harness.curated(article)
+    harness.activate(article, RUN_B)
+    # Drift on the base run must not be shown as drift on the run on screen.
+    run_json = harness.project / "data" / "papers" / article / "extraction-runs" / RUN_A / "run.json"
+    recorded = run_json.read_text()
+    base_meta = json.loads(recorded)
+    base_meta["schema_hash"] = "sha256:older"
+    base_meta["inputs"]["prepared_text"] = "sha256:older"
+    run_json.write_text(json.dumps(base_meta))
+    open_review(page, harness.base, article)
+    notice = page.locator("#view-only-notice")
+    text = notice.inner_text() if notice.is_visible() else ""
+    check("the page says which run the review is based on",
+          text.startswith(f"View only. This review is based on run {RUN_A}."), text)
+    check("and how to review it again", f"litschema runs activate {article} {RUN_A}" in text, text)
+    controls = page.locator(
+        "#panel-right .field-status, #panel-right .row-edit-action, #panel-right .row-clear-edit-action,"
+        " #panel-right .section-review-toggle, #panel-right [data-add-item], #panel-right [data-add-field],"
+        " #panel-right .inline-edit-remove, #panel-right .annotation-action")
+    check("no check, edit, delete or Add buttons", controls.count() == 0, str(controls.count()))
+    check("no review state", "verified" not in page.locator("#panel-right").inner_text()
+          and not page.locator("#review-progress").inner_text().strip()
+          and "cowpea" in page.locator("#panel-right").inner_text()
+          and "teff" not in page.locator("#panel-right").inner_text())
+    check("the base run's drift isn't shown on this run",
+          not page.locator("#schema-error-warning").is_visible()
+          and not page.locator("#source-drift-warning").is_visible())
+    shot(page, "view-only")
+    page.locator('#panel-right tr[data-path="crops[0]"] .value-cell').click()
+    for key in ("v", "a", "e", "x", " ", "Enter", "Delete", "Backspace", "Shift+V"):
+        page.keyboard.press(key)
+    for call in ("saveAnnotation('crops[0]')", "clearAnnotation('crops[0]')",
+                 "toggleFieldVerification('crops[0]')", "bulkVerifyScope('crops', 'list')",
+                 "bulkVerifyScope('', 'section')", "clearVerifiedScope('')", "openInlineEdit('crops[0]')"):
+        page.evaluate(call)
+    page.wait_for_timeout(600)
+    check("shortcuts and actions change nothing", harness.curated(article) == before
+          and page.locator("#panel-right .inline-edit-form").count() == 0)
+    page.goto(f"{harness.base}/#/", wait_until="networkidle")
+    page.wait_for_selector("#overview-route", state="visible", timeout=20000)
+    marks = page.locator(f'#overview-rows tr[data-article="{article}"] .ov-drift')
+    titles = [marks.nth(i).get_attribute("title") or "" for i in range(marks.count())]
+    check("the overview names the run its drift describes",
+          len(titles) == 2 and all(RUN_A in t for t in titles), str(titles)[:160])
+    run_json.write_text(recorded)
+    harness.activate(article, RUN_A)
+    open_review(page, harness.base, article)
+    check("activating the base run brings the review back", not notice.is_visible()
+          and "status-verified" in status_class(page, "crops[0]"))
+
+
+def stale_tab_flow(page, harness: Harness, article: str) -> None:
+    global injecting_failures
+
+    print("\n[a missing list, then a stale tab]")
+    open_review(page, harness.base, article)
+    panel = page.locator("#panel-right")
+    panel.locator('[data-add-field=""]').click()
+    panel.locator('[data-add-choice="crops"]').click()
+    page.keyboard.type("millet")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(700)
+    check("a missing list offered by Add field gets its first item",
+          [(e["list"], e["value"]) for e in harness.curated(article)["added"]] == [("crops", "millet")]
+          and panel.locator('tr[data-path="crops[0]"]').count() == 1)
+    check("and the list then offers Add item", panel.locator('[data-add-item="crops"]').count() == 1)
+    page.locator("#view-mode-data").click()
+    check("the data view shows the added list", "millet" in panel.inner_text())
+    page.locator("#view-mode-review").click()
+
+    (harness.project / "data" / "papers" / article / "curated.json").unlink()
+    open_review(page, harness.base, article)
+    panel.locator('.row-edit-action[data-path="site_name"]').click(force=True)
+    page.locator('.inline-edit-input[data-path="site_name"]').fill("typed by hand")
+    request = urllib.request.Request(
+        f"{harness.base}/api/curation/{article}/{RUN_B}", method="PUT",
+        data=json.dumps({"path": "replicates"}).encode(), headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(request, timeout=10).close()
+    injecting_failures = True
+    page.locator('.inline-edit-input[data-path="site_name"]').press("Enter")
+    page.wait_for_timeout(900)
+    control = page.locator('.inline-edit-input[data-path="site_name"]')
+    check("the server's message shows", f"based on run {RUN_B}" in page.locator("#save-status").inner_text(),
+          page.locator("#save-status").inner_text())
+    check("the typed text stays", control.count() == 1 and control.input_value() == "typed by hand")
+    check("the page turns view only", page.locator("#view-only-notice").is_visible()
+          and panel.locator(".field-status").count() == 0)
+    injecting_failures = False
+
+
+def broken_review_flow(page, harness: Harness, article: str) -> None:
+    print("\n[an unreadable curated file]")
+    path = harness.project / "data" / "papers" / article / "curated.json"
+    path.write_text("{not json")
+    open_review(page, harness.base, article)
+    check("keeps its banner and is view only", page.locator("#review-error-warning").is_visible()
+          and not page.locator("#view-only-notice").is_visible()
+          and page.locator("#panel-right .field-status, #panel-right [data-add-field]").count() == 0)
+    check("and isn't written", path.read_text() == "{not json")
+    path.unlink()
+
+    print("\n[a null list and an added record]")
+    extraction_file = path.parent / "extraction-runs" / RUN_A / "agent-extraction.json"
+    extraction = json.loads(extraction_file.read_text())
+    extraction_file.write_text(json.dumps({**extraction, "crops": None}))
+    request = urllib.request.Request(
+        f"{harness.base}/api/curation/{article}/{RUN_A}", method="PUT",
+        data=json.dumps({"path": "measurements[1]", "override": {
+            "op": "add", "value": {"outcome": "bulk density", "unit": "g/cm3"}}}).encode(),
+        headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(request, timeout=10).close()
+    open_review(page, harness.base, article)
+    panel = page.locator("#panel-right")
+    row = panel.locator('tr[data-path="measurements[1].outcome"]')
+    check("an added record shows as approved, with nothing to edit inside it",
+          row.count() == 1 and "status-verified" in status_class(page, "measurements[1].outcome")
+          and row.locator(".row-edit-action").count() == 0
+          and panel.locator('[data-add-field="measurements[1]"]').count() == 0)
+    check("a null list has no pencil", panel.locator('.row-edit-action[data-path="crops"]').count() == 0)
+    add_item(page, "crops", "rye")
+    check("and takes a first item", panel.locator('tr[data-path="crops[0]"]').count() == 1
+          and [e["value"] for e in harness.curated(article)["added"] if e["list"] == "crops"] == ["rye"],
+          json.dumps(harness.curated(article).get("added")))
+
+
 def main() -> int:
+    global SHOTS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--project", type=Path, default=DEFAULT_PROJECT,
@@ -1157,7 +1538,11 @@ def main() -> int:
     parser.add_argument(
         "--keep", action="store_true", help="leave the temp copy in place for inspection"
     )
+    parser.add_argument("--shots", type=Path, help="save screenshots in this folder")
     args = parser.parse_args()
+    SHOTS = args.shots
+    if SHOTS is not None:
+        SHOTS.mkdir(parents=True, exist_ok=True)
 
     harness = Harness(args.project, args.keep)
     try:

@@ -597,7 +597,7 @@ def test_inline_edit_has_typed_inputs_and_remove_affordance() -> None:
     assert "inline-edit-remove" in html
     assert 'op: "remove"' in html
     assert "schemaField.kind" in html or "schemaField?.kind" in html
-    assert "(removed)" in html
+    assert "removed-value" in html
     assert "removeInlineEdit" in html
 
 
@@ -866,3 +866,10 @@ def test_overview_has_status_flags_and_sticky_header() -> None:
     assert 'data-sort="confidence"' not in html
     assert "position:sticky" in html.replace(" ", "")
     assert "<h1>litschema verify</h1>" not in html
+
+
+def test_review_notes_and_unlinked_items_are_gone() -> None:
+    html = STATIC_HTML.read_text()
+
+    for removed in ("curationUnlinked", "unlinked", "flag-note-display", "ann.note"):
+        assert removed not in html

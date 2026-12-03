@@ -671,6 +671,16 @@
     line-height: 1.5;
   }
 
+  #view-only-notice {
+    padding: 8px 14px;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--bg-overlay);
+    border-bottom: 1px solid var(--border);
+  }
+  #view-only-notice code { font-family: var(--font-mono); font-size: 11.5px; }
+
   #review-error-warning {
     padding: 8px 14px;
     font-size: 12.5px;
@@ -1511,6 +1521,44 @@
     color: var(--text);
   }
 
+  .row-clear-edit-action.restore-action { opacity: 1; }
+  .removed-value { color: var(--text-dim); }
+
+  .list-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .add-btn,
+  .add-choice {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    padding: 2px 0;
+    cursor: pointer;
+  }
+  .add-btn:hover,
+  .add-btn:focus-visible,
+  .add-choice:hover,
+  .add-choice:focus-visible { color: var(--text); text-decoration: underline; }
+
+  .add-field { padding: 2px 8px 6px; }
+  .add-chooser {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 4px 0;
+  }
+  .add-chooser .add-choice { color: var(--text-secondary); }
+  .add-chooser .add-choice:hover,
+  .add-chooser .add-choice:focus-visible { color: var(--text); }
+  .add-chooser-label { color: var(--text-dim); font-size: 11px; }
+
   .edited-value-cell {
     color: var(--yellow) !important;
   }
@@ -1845,13 +1893,6 @@
     min-height: 18px;
     color: var(--text-secondary);
     font-size: 12px;
-  }
-
-  .flag-note-display {
-    font-size: 10px;
-    color: var(--text-dim);
-    font-style: italic;
-    margin-top: 1px;
   }
 
   .flag-correction {
@@ -2814,6 +2855,7 @@
   </div>
   <div class="panel panel-right">
     <div id="review-error-warning" style="display:none"></div>
+    <div id="view-only-notice" role="status" hidden></div>
     <div id="schema-error-warning" style="display:none"></div>
     <div class="panel-header" id="extraction-panel-header">
       <div class="panel-header-row review-panel-top">
@@ -2869,10 +2911,11 @@ const isVerified = (ann) => !!ann && !ann.override;
 const isOverridden = (ann) => !!ann && !!ann.override;
 const overrideOp = (ann) => ann?.override?.op ?? null;
 const isRemoved = (ann) => overrideOp(ann) === "remove";
-// Render token for a review entry. The table's visual vocabulary predates
-// version 2, so map onto it here rather than threading v2 names through every
-// cell builder: "" unreviewed, "verified", "flagged" (an override).
-const statusToken = (ann) => (isOverridden(ann) ? "flagged" : isVerified(ann) ? "verified" : "");
+const isAdded = (ann) => overrideOp(ann) === "add";
+// Render token: "" unreviewed, "verified" (approved or added), "flagged"
+// (corrected or removed).
+const statusToken = (ann) =>
+  (isVerified(ann) || isAdded(ann) ? "verified" : isOverridden(ann) ? "flagged" : "");
 // Mirrors `controlling_entry` in reviews.py: the exact entry, else the nearest
 // stored ancestor. The backend model is ancestor-aware — verifying a container
 // covers everything beneath it, and unreviewing part of a covered subtree
@@ -2925,12 +2968,22 @@ const state = {
   grade: null,
   gradeByPath: {},
   schemaFields: {},
+  // Object path pattern -> the names of its simple fields.
+  schemaClasses: {},
+  // True when the review is based on another run or can't be read.
+  viewOnly: false,
+  baseRunId: null,
   leftPane: "rendered",
   rendered: null,
   renderError: null,
-  annotations: {},  // path -> {path, state, override?, note?}
+  annotations: {},  // path -> {path, state, override?, reviewer?}
   selectedPath: null,
   editingPath: null,
+  // The open Add control: {kind: "item", list}, {kind: "choose", base} or
+  // {kind: "field", base, name}.
+  adding: null,
+  // Text typed in the open editor, kept across renders.
+  draft: null,
   // Section path -> collapsed, set when the reviewer toggles it. Unset
   // sections follow sectionCollapsed().
   sectionCollapse: {},
@@ -2971,7 +3024,7 @@ function initialDataMode() {
 function setViewMode(mode, options = {}) {
   if (!["review", "data"].includes(mode)) return;
   state.viewMode = mode;
-  state.editingPath = null;
+  closeEditor();
   syncViewControls();
   if (options.updateUrl !== false) {
     const url = new URL(window.location.href);
@@ -3258,13 +3311,16 @@ function renderOverview() {
 
     const pct = nFields > 0 ? Math.round((nReviewed / nFields) * 100) : 0;
     // Shown beside real progress, never in place of it.
+    // Drift describes the run the progress comes from.
+    const driftRun = a.base_run_id && a.base_run_id !== a.active_run_id
+      ? `the reviewed run ${escapeHtml(a.base_run_id)}` : "this run";
     const driftMark = (drifted
-      ? ` <abbr class="ov-drift" title="Schema is out of date: this run was extracted` +
+      ? ` <abbr class="ov-drift" title="Schema is out of date: ${driftRun} was extracted` +
         ` against an earlier version of the schema. Verification still works;` +
         ` editing is disabled until it is re-extracted.">*</abbr>`
       : "") + (a.source_drift
       ? ` <abbr class="ov-drift" title="Text changed: article.md was re-converted or edited` +
-        ` after this run was extracted, so its line citations may point at other lines.` +
+        ` after ${driftRun} was extracted, so its line citations may point at other lines.` +
         ` Re-extract to cite the current text.">†</abbr>`
       : "");
     const st = articleStatus(a);
@@ -3311,6 +3367,7 @@ async function init() {
   ]);
   state.articles = data.articles;
   state.schemaFields = schemaData.fields || {};
+  state.schemaClasses = schemaData.classes || {};
   state.viewMode = initialViewMode();
   state.dataMode = initialDataMode();
   state.leftPane = initialLeftPane();
@@ -3882,7 +3939,7 @@ function wireSwitcher() {
 function escapeLeavesDocument(e) {
   if (e.key !== "Escape" || e.defaultPrevented) return false;
   if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
-  if (parseRoute().name !== "doc" || switcherOpen() || state.editingPath) return false;
+  if (parseRoute().name !== "doc" || switcherOpen() || editorOpen()) return false;
   if (document.querySelector(".orcid-modal-backdrop.active")) return false;
   const t = e.target;
   return !(t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)));
@@ -3899,7 +3956,10 @@ async function loadArticle(id) {
   state.schemaError = null;
   state.sourceDrift = null;
   state.selectedPath = null;
-  state.editingPath = null;
+  state.viewOnly = false;
+  state.baseRunId = null;
+  renderViewOnlyNotice();
+  closeEditor();
   state.sectionCollapse = {};
   state.sectionsInProgress.clear();
   updateSelectedFieldBar(null);
@@ -3932,7 +3992,10 @@ async function loadArticle(id) {
     // since page load leaves cached controls typed against the old one.
     const fields = await fetchJson("/api/schema/fields").catch(() => null);
     if (id !== state.currentId) return;
-    if (fields && fields.fields) state.schemaFields = fields.fields;
+    if (fields && fields.fields) {
+      state.schemaFields = fields.fields;
+      state.schemaClasses = fields.classes || {};
+    }
   }
   const summary = state.articles.find(a => a.article_id === id);
   // Default to NOT requesting an extraction we cannot confirm exists. Assuming
@@ -3948,11 +4011,10 @@ async function loadArticle(id) {
   // Either one blocks editing, matching what the write path enforces: an
   // unresolvable schema switches typing off, a drifted one could type an edit
   // against a slot the run never used. Verification is unaffected by both.
-  state.schemaError = summary ? summary.schema_error || summary.schema_drift || null : null;
-  // The text on screen is not the text the run cited, so its line numbers are
-  // suspect. Reported, never blocking: the values are unchanged and a reviewer
-  // can still check them against the paper.
-  state.sourceDrift = summary ? summary.source_drift || null : null;
+  // The listing's drift is the base run's, so it only applies here when the
+  // base run is the one shown.
+  const baseShown = !!summary && (!summary.base_run_id || summary.base_run_id === state.currentRunId);
+  state.schemaError = baseShown ? summary.schema_error || summary.schema_drift || null : null;
   const runQuery = state.currentRunId ? `?run_id=${encodeURIComponent(state.currentRunId)}` : "";
 
   const [mdData, renderedData, extraction, reasoningData, annData, bibData, gradeData] = await Promise.all([
@@ -3977,6 +4039,8 @@ async function loadArticle(id) {
   if (id !== state.currentId) return;
 
   state.markdown = mdData ? mdData.markdown : null;
+  // The text routes report drift for the run shown. It never blocks review.
+  state.sourceDrift = mdData?.source_drift || renderedData.rendered?.source_drift || null;
   state.rendered = renderedData.rendered || null;
   state.renderError = renderedData.error || null;
   state.extraction = extraction;
@@ -4324,11 +4388,12 @@ function isPrimitiveArray(val) {
 
 function renderReviewTable() {
   const panel = $("#panel-right");
-  const data = state.extraction;
+  const data = reviewDocument();
   if (!data) {
     panel.innerHTML = '<div class="loading">No extraction data</div>';
     return;
   }
+  const refocus = captureDraft();
   const skipKeys = new Set(["article_id"]);
   let html = '<div class="table-view">';
 
@@ -4339,10 +4404,10 @@ function renderReviewTable() {
 
   for (const [key, val] of Object.entries(data)) {
     if (skipKeys.has(key)) continue;
-    if (isLeaf(val)) {
-      scalarRows.push({ key, val, path: key });
-    } else if (isPrimitiveArray(val)) {
+    if (isPrimitiveArray(val) || isNullList(val, key)) {
       primitiveArrayKeys.push(key);
+    } else if (isLeaf(val)) {
+      scalarRows.push({ key, val, path: key });
     } else {
       complexKeys.push(key);
     }
@@ -4355,6 +4420,7 @@ function renderReviewTable() {
   if (scalarRows.length > 0 || primitiveArrayEntries.length > 0) {
     html += buildMergedTable(scalarRows, primitiveArrayEntries);
   }
+  html += buildAddField(data, "");
 
   // Complex fields as headed sections
   for (const key of complexKeys) {
@@ -4365,6 +4431,178 @@ function renderReviewTable() {
   html += '</div>';
   panel.innerHTML = html;
   wireTableEvents(panel);
+  if (refocus !== null) {
+    const control = editorControl();
+    if (control) control.focus();
+    if (control && control.tagName === "TEXTAREA") control.setSelectionRange(refocus, refocus);
+  }
+}
+
+// The run's extraction plus the values a person added.
+const reviewDocumentCache = { extraction: null, key: "", data: null };
+
+function reviewDocument() {
+  if (!state.extraction) return null;
+  const added = Object.entries(state.annotations)
+    .filter(([, ann]) => isAdded(ann))
+    .map(([path, ann]) => [path, ann.override.value]);
+  if (added.length === 0) return state.extraction;
+  const key = JSON.stringify(added);
+  const cache = reviewDocumentCache;
+  if (cache.extraction === state.extraction && cache.key === key) return cache.data;
+  const data = JSON.parse(JSON.stringify(state.extraction));
+  for (const [path, value] of added) {
+    const parts = pathToParts(path);
+    const last = parts.pop();
+    let parent = data;
+    parts.forEach((part, i) => {
+      if (parent?.[part] == null && parent && i === parts.length - 1 && path.endsWith("]")) parent[part] = [];
+      parent = parent?.[part];
+    });
+    if (parent && typeof parent === "object") parent[last] = value;
+  }
+  Object.assign(cache, { extraction: state.extraction, key, data });
+  return data;
+}
+
+// ── Adding values ──
+function isListField(path) {
+  return !!state.schemaFields[`${schemaPathPattern(path)}[]`];
+}
+
+function isNullList(value, path) {
+  return value === null && isListField(path);
+}
+
+function canAdd() {
+  return !state.viewOnly && !state.schemaError && Object.keys(state.schemaClasses).length > 0;
+}
+
+// Simple fields the object at `basePath` lacks; an empty list counts.
+function missingFields(obj, basePath) {
+  if (!canAdd() || isOverridden(controllingAnnotation(basePath))) return [];
+  const names = state.schemaClasses[schemaPathPattern(basePath)] || [];
+  return names.filter(name => obj[name] === undefined || (Array.isArray(obj[name]) && obj[name].length === 0));
+}
+
+function canAddItem(listPath) {
+  return canAdd() && isListField(listPath) && !controllingAnnotation(listPath);
+}
+
+function nextItemPath(listPath) {
+  const list = getValueAtPath(reviewDocument(), listPath);
+  return `${listPath}[${Array.isArray(list) ? list.length : 0}]`;
+}
+
+// The path the open Add editor saves to.
+function addingPath() {
+  const a = state.adding;
+  if (!a || a.kind === "choose") return null;
+  if (a.kind === "item") return nextItemPath(a.list);
+  const path = a.base ? `${a.base}.${a.name}` : a.name;
+  return isListField(path) ? nextItemPath(path) : path;
+}
+
+function addingLabel() {
+  const a = state.adding;
+  return a.kind === "item" ? `New ${humanize(a.list.split(".").pop())} item` : humanize(a.name);
+}
+
+function buildAddEditorCells() {
+  const path = addingPath();
+  const control = buildTypedEditControl(path, state.draft ?? "", schemaFieldForPath(path), addingLabel());
+  return `<td class="value-cell editing-value-cell"><span class="inline-edit-form" data-path="${escapeHtml(path)}"` +
+    ` data-editor="${escapeHtml(editorKey())}">${control}</span></td>` +
+    `<td class="source-cell"></td><td class="status-cell">${buildInlineEditActions(path, { remove: false })}</td>`;
+}
+
+// The last row of a list: its Add item button, or the open editor.
+function buildAddItemRow(listPath) {
+  if (state.adding?.kind === "item" && state.adding.list === listPath) {
+    return `<tr class="add-row">${buildAddEditorCells()}</tr>`;
+  }
+  if (!canAddItem(listPath)) return "";
+  const label = `Add item to ${humanize(listPath.split(".").pop())}`;
+  return `<tr class="add-row"><td colspan="3"><button type="button" class="add-btn" data-add-item="${escapeHtml(listPath)}"` +
+    ` aria-label="${escapeHtml(label)}">Add item</button></td></tr>`;
+}
+
+// Add field under an object: the button, its chooser, or the open editor.
+function buildAddField(obj, basePath) {
+  const open = state.adding && state.adding.kind !== "item" && state.adding.base === basePath ? state.adding : null;
+  if (open?.kind === "field") {
+    return `<table class="ext-table"><colgroup><col class="col-field"><col class="col-value"><col class="col-source">` +
+      `<col class="col-status"></colgroup><tbody><tr class="add-row"><td class="field-cell">${escapeHtml(humanize(open.name))}</td>` +
+      `${buildAddEditorCells()}</tr></tbody></table>`;
+  }
+  const names = missingFields(obj, basePath);
+  if (names.length === 0) return "";
+  const base = escapeHtml(basePath);
+  if (!open) {
+    const where = basePath ? ` to ${pathLabelParts(basePath).join(" / ")}` : "";
+    return `<div class="add-field"><button type="button" class="add-btn" data-add-field="${base}"` +
+      ` aria-label="${escapeHtml(`Add field${where}`)}">Add field</button></div>`;
+  }
+  const choices = names.map(name =>
+    `<button type="button" class="add-choice" data-add-base="${base}" data-add-choice="${escapeHtml(name)}">` +
+    `${escapeHtml(humanize(name))}</button>`).join("");
+  return `<div class="add-field"><div class="add-chooser" role="group" aria-label="Choose a field to add">` +
+    `<span class="add-chooser-label" aria-hidden="true">Add field:</span>${choices}` +
+    `<button type="button" class="inline-edit-cancel" data-add-cancel aria-label="Cancel" title="Cancel">${icon("x")}</button>` +
+    `</div></div>`;
+}
+
+function editorOpen() {
+  return !!(state.editingPath || state.adding);
+}
+
+function editorKey() {
+  const a = state.adding;
+  if (!a) return state.editingPath ? `edit:${state.editingPath}` : "";
+  return a.kind === "item" ? `item:${a.list}` : `${a.kind}:${a.base}:${a.name || ""}`;
+}
+
+function editorControl() {
+  return document.querySelector(`.inline-edit-form[data-editor="${CSS.escape(editorKey())}"] :is(input, select, textarea)`);
+}
+
+function closeEditor() {
+  state.editingPath = null;
+  state.adding = null;
+  state.draft = null;
+}
+
+// Keeps the open editor's text, and its cursor when it has the focus.
+function captureDraft() {
+  if (!editorOpen()) return null;
+  const control = editorControl();
+  if (!control) return null;
+  state.draft = control.value;
+  if (document.activeElement !== control) return null;
+  return control.tagName === "TEXTAREA" ? control.selectionStart : 0;
+}
+
+function focusEditor() {
+  const input = editorControl() || document.querySelector(".add-choice");
+  if (!input) return;
+  input.focus();
+  if (input.select) input.select();
+}
+
+function openAdd(adding) {
+  if (state.viewOnly) return;
+  closeEditor();
+  state.adding = adding;
+  renderExtractionPanel();
+  focusEditor();
+}
+
+// Puts the keyboard back on the button that opened the Add control.
+function focusAddButton(adding) {
+  if (!adding) return;
+  const selector = adding.kind === "item"
+    ? `[data-add-item="${CSS.escape(adding.list)}"]` : `[data-add-field="${CSS.escape(adding.base)}"]`;
+  document.querySelector(selector)?.focus();
 }
 
 // ── Horizontal table for uniform arrays ──
@@ -4870,12 +5108,12 @@ function collapseFinishedSections(selectedPath) {
 
 function sectionCounts(basePath) {
   const counts = { total: 0, verified: 0, edited: 0, unreviewed: 0, flagged: 0 };
-  for (const path of collectLeafPaths(state.extraction)) {
+  for (const path of collectLeafPaths(reviewDocument())) {
     if (!pathInScope(path, basePath)) continue;
     counts.total++;
     const ann = controllingAnnotation(path);
-    if (isOverridden(ann)) counts.edited++;
-    else if (isVerified(ann)) counts.verified++;
+    if (isVerified(ann) || isAdded(ann)) counts.verified++;
+    else if (isOverridden(ann)) counts.edited++;
     else {
       counts.unreviewed++;
       if (flaggedGradeFor(path)) counts.flagged++;
@@ -4890,7 +5128,7 @@ function sectionSummaryHtml(basePath, depth) {
   const parts = [`<span>${c.total} ${c.total === 1 ? "field" : "fields"}</span>`];
   if (c.verified) parts.push(`<span class="sum-verified">${c.verified} verified</span>`);
   if (c.edited) parts.push(`<span class="sum-edited">${c.edited} edited</span>`);
-  if (c.unreviewed) parts.push(`<span>${c.unreviewed} unreviewed</span>`);
+  if (c.unreviewed && !state.viewOnly) parts.push(`<span>${c.unreviewed} unreviewed</span>`);
   if (c.flagged) parts.push(`<span class="sum-flagged" title="Unreviewed fields graded low, medium or can't verify">${c.flagged} ${c.flagged === 1 ? "flag" : "flags"}</span>`);
   return `<button type="button" class="tv-section-summary" data-section-toggle="${basePath}" data-depth="${depth}" aria-label="Expand section">${parts.join("")}</button>`;
 }
@@ -4924,18 +5162,20 @@ function revealPath(path) {
 }
 
 function bulkActionHtml(basePath, scope) {
+  if (state.viewOnly) return "";
   const reviewState = sectionReviewState(basePath);
   if (reviewState.total === 0) return "";
-  const count = reviewState.reviewable;
+  const isList = scope === "list";
+  const count = isList ? reviewState.total - reviewState.reviewed : reviewState.reviewable;
   const disabled = count === 0 && !reviewState.complete ? " disabled" : "";
   const action = reviewState.complete ? "clear" : "verify";
   const completeClass = reviewState.complete ? " section-complete" : "";
   const hoverClass = reviewState.complete && !state.suppressClearHoverSections.has(basePath) ? " hover-clear-ready" : "";
   const label = reviewState.complete
-    ? "Clear verified fields in this section"
-    : "Verify unreviewed cited fields in this section";
+    ? (isList ? "Clear verified items in this list" : "Clear verified fields in this section")
+    : (isList ? "Verify unreviewed items in this list" : "Verify unreviewed cited fields in this section");
   return `<span class="tv-heading-actions">` +
-    `<button class="section-review-toggle${completeClass}${hoverClass}" data-section-action="${action}" data-bulk-source="${scope}" data-path="${basePath}" aria-label="${label}" title="${label}"${disabled}>` +
+    `<button type="button" class="section-review-toggle${completeClass}${hoverClass}" data-section-action="${action}" data-bulk-source="${scope}" data-path="${basePath}" aria-label="${label}" title="${label}"${disabled}>` +
     `<span class="section-toggle-icon">${icon("check")}</span><span class="section-toggle-icon-hover">${icon("x")}</span>` +
     `</button>` +
     `</span>`;
@@ -4962,10 +5202,10 @@ function buildHeadedSection(label, obj, basePath, depth) {
   const entries = Object.entries(obj);
   for (const [k, v] of entries) {
     const childPath = `${basePath}.${k}`;
-    if (isLeaf(v)) {
-      leafRows.push({ key: k, val: v, path: childPath });
-    } else if (isPrimitiveArray(v)) {
+    if (isPrimitiveArray(v) || isNullList(v, childPath)) {
       primitiveArrayEntries.push({ key: k, val: v, path: childPath });
+    } else if (isLeaf(v)) {
+      leafRows.push({ key: k, val: v, path: childPath });
     } else {
       complexEntries.push({ key: k, val: v, path: childPath });
     }
@@ -4975,6 +5215,7 @@ function buildHeadedSection(label, obj, basePath, depth) {
   if (leafRows.length > 0 || primitiveArrayEntries.length > 0) {
     html += buildMergedTable(leafRows, primitiveArrayEntries);
   }
+  html += buildAddField(obj, basePath);
 
   // Complex children recurse
   for (const entry of complexEntries) {
@@ -5002,52 +5243,38 @@ function buildMergedTable(scalarRows, primitiveArrayEntries) {
 
   // Primitive array rows with rowspan on field name
   for (const entry of primitiveArrayEntries) {
-    const arr = entry.val;
-    if (arr.length === 1) {
-      // Single element — render as a normal row
-      html += buildTableRow(entry.key, arr[0], `${entry.path}[0]`);
-    } else {
-      // Multiple — first row has rowspan, rest omit the field cell
-      for (let i = 0; i < arr.length; i++) {
-        const itemPath = `${entry.path}[${i}]`;
-        if (i === 0) {
-          html += buildTableRowWithRowspan(entry.key, arr[i], itemPath, arr.length);
-        } else {
-          html += buildTableRowNoField(arr[i], itemPath);
-        }
-      }
-    }
+    html += buildListRows(entry);
   }
 
   html += '</tbody></table>';
   return html;
 }
 
-function buildTableRowWithRowspan(key, value, path, rowspan) {
-  const valCells = buildValueCells(value, path);
-  const selectedCls = state.selectedPath === path ? " selected" : "";
-  return `<tr class="clickable${selectedCls}" data-path="${path}">
-    <td class="field-cell" rowspan="${rowspan}" style="vertical-align:top">${humanize(key)}</td>
-    ${valCells}
-  </tr>`;
-}
-
-function buildTableRowNoField(value, path) {
-  const valCells = buildValueCells(value, path);
-  const selectedCls = state.selectedPath === path ? " selected" : "";
-  return `<tr class="clickable${selectedCls}" data-path="${path}">
-    ${valCells}
-  </tr>`;
+// One row per item, then the Add item row. The name spans them all.
+function buildListRows({ key, val, path }) {
+  const items = val === null
+    ? [{ value: null, path }]
+    : val.map((value, i) => ({ value, path: `${path}[${i}]` }));
+  const addRow = buildAddItemRow(path);
+  const span = items.length + (addRow ? 1 : 0);
+  const check = items.length > 1 ? bulkActionHtml(path, "list") : "";
+  const name = `<td class="field-cell"${span > 1 ? ` rowspan="${span}" style="vertical-align:top"` : ""}>` +
+    `<span class="list-name">${escapeHtml(humanize(key))}${check}</span></td>`;
+  const rows = items.map((item, i) => {
+    const selectedCls = state.selectedPath === item.path ? " selected" : "";
+    return `<tr class="clickable${selectedCls}" data-path="${escapeHtml(item.path)}">${i === 0 ? name : ""}` +
+      `${buildValueCells(item.value, item.path)}</tr>`;
+  });
+  return rows.join("") + addRow;
 }
 
 function buildValueCells(value, path) {
-  const entry = reasoningFor(path);
   const ann = controllingAnnotation(path);
-
-  const sourceHtml = buildEvidenceBadge(path);
 
   const annStatus = statusToken(ann);
   const isEditing = state.editingPath === path;
+  const statusActions = state.viewOnly ? "" : buildStatusActions(path, annStatus);
+  const added = isAdded(ann);
   const display = isEditing ? null : displayFieldValueForPath(path, value);
   const valueClass = [
     "value-cell",
@@ -5056,27 +5283,32 @@ function buildValueCells(value, path) {
   ].filter(Boolean).join(" ");
   const valueAttrs = ` class="${valueClass}"${isEditing ? "" : display.style}`;
   const valueHtml = isEditing ? buildInlineEditForm(path, value) : display.html;
-  const statusHtml = isEditing ? buildInlineEditActions(path) : buildStatusActions(path, annStatus);
+  const statusHtml = isEditing ? buildInlineEditActions(path) : statusActions;
 
   return `<td${valueAttrs}>${valueHtml}</td>
-    <td class="source-cell">${sourceHtml}${gradeMarkHtml(path)}</td>
+    <td class="source-cell">${added ? "" : buildEvidenceBadge(path) + gradeMarkHtml(path)}</td>
     <td class="status-cell">${statusHtml}</td>`;
 }
 
 function buildInlineEditForm(path, value = getValueAtPath(state.extraction, path)) {
   const ann = state.annotations[path];
   const supplied = overrideValue(ann);
-  const current = supplied !== undefined ? supplied : value;
+  const current = state.draft ?? (supplied !== undefined ? supplied : value);
   const schemaField = schemaFieldForPath(path);
   const controlHtml = buildTypedEditControl(path, current, schemaField);
-  return `<span class="inline-edit-form" data-path="${path}">${controlHtml}</span>`;
+  return `<span class="inline-edit-form" data-path="${path}" data-editor="${escapeHtml(editorKey())}">${controlHtml}</span>`;
 }
 
-function buildInlineEditActions(path) {
+function buildInlineEditActions(path, { remove = true } = {}) {
+  const cancel = `<button type="button" class="inline-edit-cancel" data-path="${path}" aria-label="Cancel edit" title="Cancel edit">${icon("x")}</button>`;
+  if (state.viewOnly) return `<span class="inline-edit-actions">${cancel}</span>`;
+  const added = isAdded(state.annotations[path]);
+  const removeLabel = added ? "Delete added value" : "Remove field";
+  const removeTitle = added ? removeLabel : "Remove this field (extraction was wrong to include it)";
   return `<span class="inline-edit-actions">` +
     `<button type="button" class="inline-edit-save" data-path="${path}" aria-label="Save edit" title="Save edit">${icon("check")}</button>` +
-    `<button type="button" class="inline-edit-cancel" data-path="${path}" aria-label="Cancel edit" title="Cancel edit">${icon("x")}</button>` +
-    `<button type="button" class="inline-edit-remove" data-path="${path}" aria-label="Remove field" title="Remove this field (extraction was wrong to include it)">${icon("delete")}</button>` +
+    cancel +
+    (remove ? `<button type="button" class="inline-edit-remove" data-path="${path}" aria-label="${removeLabel}" title="${removeTitle}">${icon("delete")}</button>` : "") +
     `</span>`;
 }
 
@@ -5088,25 +5320,26 @@ function schemaFieldForPath(path) {
   return state.schemaFields[schemaPathPattern(path)] || null;
 }
 
-function buildTypedEditControl(path, current, schemaField) {
+function buildTypedEditControl(path, current, schemaField, label = "Edit value") {
+  const aria = escapeHtml(label);
   if (schemaField && schemaField.permissible_values) {
-    return buildEnumEditSelect(path, current, schemaField);
+    return buildEnumEditSelect(path, current, schemaField, aria);
   }
   const kind = schemaField ? schemaField.kind : "string";
   if (kind === "integer" || kind === "float") {
     const step = kind === "integer" ? "1" : "any";
-    return `<input type="number" step="${step}" class="inline-edit-input inline-edit-number" data-path="${path}" value="${escapeHtml(displayFieldValue(current))}" aria-label="Edit value">`;
+    return `<input type="number" step="${step}" class="inline-edit-input inline-edit-number" data-path="${path}" value="${escapeHtml(displayFieldValue(current))}" aria-label="${aria}">`;
   }
   if (kind === "boolean") {
     const currentValue = displayFieldValue(current);
     const opts = ["true", "false"].map(v =>
       `<option value="${v}"${currentValue === v ? " selected" : ""}>${v}</option>`).join("");
-    return `<select class="inline-edit-select inline-edit-boolean" data-path="${path}" aria-label="Edit value">` +
+    return `<select class="inline-edit-select inline-edit-boolean" data-path="${path}" aria-label="${aria}">` +
       `<option value="">Choose...</option>${opts}</select>`;
   }
   // Free text wraps and grows so a paragraph-long value can be read and edited
   // whole. Enter saves; Shift+Enter adds a line break.
-  return `<textarea class="inline-edit-input inline-edit-text" data-path="${path}" rows="1" aria-label="Edit value">${escapeHtml(displayFieldValue(current))}</textarea>`;
+  return `<textarea class="inline-edit-input inline-edit-text" data-path="${path}" rows="1" aria-label="${aria}">${escapeHtml(displayFieldValue(current))}</textarea>`;
 }
 
 function fitTextarea(el) {
@@ -5114,10 +5347,10 @@ function fitTextarea(el) {
   el.style.height = `${el.scrollHeight + 2}px`;
 }
 
-function buildEnumEditSelect(path, current, schemaField) {
+function buildEnumEditSelect(path, current, schemaField, aria = "Edit value") {
   const currentValue = displayFieldValue(current);
   const values = schemaField.permissible_values || [];
-  let html = `<select class="inline-edit-select" data-path="${path}" aria-label="Edit value">`;
+  let html = `<select class="inline-edit-select" data-path="${path}" aria-label="${aria}">`;
   html += `<option value="">Choose...</option>`;
   for (const item of values) {
     const value = item.value;
@@ -5129,10 +5362,10 @@ function buildEnumEditSelect(path, current, schemaField) {
   return html;
 }
 
-function displayFieldValueForPath(path, value = getValueAtPath(state.extraction, path)) {
+function displayFieldValueForPath(path, value = getValueAtPath(reviewDocument(), path)) {
   const ann = state.annotations[path];
-  if (isRemoved(ann)) {
-    return { html: '<span style="color:var(--text-dim)">(removed)</span>', style: "" };
+  if (isRemoved(controllingAnnotation(path))) {
+    return { html: `<del class="removed-value" aria-label="Removed">${escapeHtml(displayFieldValue(value))}</del>`, style: "" };
   }
   const supplied = overrideValue(ann);
   if (supplied !== undefined) {
@@ -5153,9 +5386,9 @@ function displayFieldValueForPath(path, value = getValueAtPath(state.extraction,
 function selectedFieldValueHtml(path) {
   const ann = state.annotations[path];
   const display = displayFieldValueForPath(path);
-  const editedClass = isOverridden(ann) ? " edited" : "";
+  const editedClass = isOverridden(ann) && !isAdded(ann) ? " edited" : "";
   const supplied = overrideValue(ann);
-  const rawValue = supplied !== undefined ? supplied : getValueAtPath(state.extraction, path);
+  const rawValue = supplied !== undefined ? supplied : getValueAtPath(reviewDocument(), path);
   return {
     html: `<span class="source-evidence-value-text${editedClass}"${display.style}>${display.html}</span>`,
     title: displayFieldValue(rawValue),
@@ -5163,16 +5396,24 @@ function selectedFieldValueHtml(path) {
 }
 
 function buildFieldStatus(path, status) {
-  const label = status === "verified"
-    ? "Verified"
-    : status === "flagged"
-      ? "Edited"
-      : "Not reviewed";
-  const mainIcon = icon(status === "verified" ? "check" : status === "flagged" ? "pencil" : "circle");
+  const ann = controllingAnnotation(path);
+  const added = isAdded(ann);
+  const removed = isRemoved(ann);
+  const label = added
+    ? "Added"
+    : removed
+      ? "Removed"
+      : status === "verified"
+        ? "Verified"
+        : status === "flagged"
+          ? "Edited"
+          : "Not reviewed";
+  const mainIcon = icon(status === "verified" ? "check" : removed ? "x" : status === "flagged" ? "pencil" : "circle");
   const hoverIcon = icon(status === "verified" ? "x" : "check");
   const statusClass = status || "empty";
-  const hoverClass = status === "verified" && !state.suppressClearHoverPaths.has(path) ? " hover-clear-ready" : "";
-  return `<button type="button" class="field-status status-${statusClass}${hoverClass}" data-path="${path}" title="${label}" aria-label="${label}">` +
+  const addedClass = added ? " status-added" : "";
+  const hoverClass = status === "verified" && !added && !state.suppressClearHoverPaths.has(path) ? " hover-clear-ready" : "";
+  return `<button type="button" class="field-status status-${statusClass}${addedClass}${hoverClass}" data-path="${path}" title="${label}" aria-label="${label}">` +
     `<span class="status-icon-main">${mainIcon}</span><span class="status-icon-hover">${hoverIcon}</span>` +
     `</button>`;
 }
@@ -5180,11 +5421,21 @@ function buildFieldStatus(path, status) {
 function buildRowEditAction(path, status) {
   // Reverting removes an override and needs no schema, so it stays available;
   // only opening a typed editor is gated.
+  const ann = state.annotations[path];
+  if (state.schemaError && isAdded(ann)) {
+    return `<button type="button" class="row-clear-edit-action" data-path="${path}" aria-label="Delete added value" title="Delete added value">${icon("delete")}</button>`;
+  }
   if (state.schemaError && status !== "flagged") {
     return `<button type="button" class="row-edit-action" data-path="${path}" disabled` +
       ` aria-label="Editing unavailable" title="This run was extracted with a different` +
       ` schema, so values cannot be typed against it">${icon("pencil")}</button>`;
   }
+  if (isRemoved(ann)) {
+    const label = path.endsWith("]") ? "Restore item" : "Restore value";
+    return `<button type="button" class="row-clear-edit-action restore-action" data-path="${path}" aria-label="${label}" title="${label}">${icon("undo-2")}</button>`;
+  }
+  // A list is changed item by item.
+  if (isListField(path)) return "";
   if (status === "flagged") {
     return `<button type="button" class="row-clear-edit-action" data-path="${path}" aria-label="Revert edited value" title="Revert edited value">${icon("undo-2")}</button>`;
   }
@@ -5223,7 +5474,7 @@ function buildTableRow(key, value, path) {
   const valCells = buildValueCells(value, path);
   const selectedCls = state.selectedPath === path ? " selected" : "";
   return `<tr class="clickable${selectedCls}" data-path="${path}">
-    <td class="field-cell">${humanize(key)}</td>
+    <td class="field-cell">${escapeHtml(humanize(key))}</td>
     ${valCells}
   </tr>`;
 }
@@ -5273,6 +5524,7 @@ function renderDataValue(key, val, basePath, depth) {
     for (let i = 0; i < val.length; i++) {
       const item = val[i];
       const itemPath = `${basePath}[${i}]`;
+      if (isRemoved(state.annotations[itemPath])) continue;
       const label = sectionLabel(key, i, val.length);
       if (isLeaf(item)) {
         html += buildOverviewMergedTable([{ key: label, val: item, path: itemPath }], []);
@@ -5326,19 +5578,15 @@ function buildOverviewMergedTable(scalarRows, primitiveArrayEntries) {
     html += buildOverviewTableRow(row.key, row.val, row.path);
   }
   for (const entry of primitiveArrayEntries) {
-    const arr = entry.val;
-    if (arr.length === 1) {
-      html += buildOverviewTableRow(entry.key, arr[0], `${entry.path}[0]`);
-    } else {
-      for (let i = 0; i < arr.length; i++) {
-        const itemPath = `${entry.path}[${i}]`;
-        const fieldCell = i === 0
-          ? `<td class="field-cell" rowspan="${arr.length}" style="vertical-align:top">${humanize(entry.key)}</td>`
-          : "";
-        const selectedCls = state.selectedPath === itemPath ? " selected" : "";
-        html += `<tr class="clickable${selectedCls}" data-path="${itemPath}">${fieldCell}${buildDataValueCell(arr[i], itemPath)}</tr>`;
-      }
-    }
+    const items = entry.val
+      .map((value, i) => ({ value, path: `${entry.path}[${i}]` }))
+      .filter(item => !isRemoved(state.annotations[item.path]));
+    items.forEach((item, i) => {
+      const span = items.length > 1 ? ` rowspan="${items.length}" style="vertical-align:top"` : "";
+      const fieldCell = i === 0 ? `<td class="field-cell"${span}>${escapeHtml(humanize(entry.key))}</td>` : "";
+      const selectedCls = state.selectedPath === item.path ? " selected" : "";
+      html += `<tr class="clickable${selectedCls}" data-path="${escapeHtml(item.path)}">${fieldCell}${buildDataValueCell(item.value, item.path)}</tr>`;
+    });
   }
   html += '</tbody></table>';
   return html;
@@ -5442,7 +5690,7 @@ function valueForPath(path) {
 }
 
 function reasoningFor(path) {
-  if (!path) return null;
+  if (!path || isAdded(controllingAnnotation(path))) return null;
   const exact = state.reasoningByPath[path];
   if (exact) return exact;
   let cursor = path;
@@ -5457,7 +5705,7 @@ function reasoningFor(path) {
 
 // Grades resolve like evidence: the exact entry, else the nearest ancestor's.
 function gradeFor(path) {
-  if (!path || !state.grade) return null;
+  if (!path || !state.grade || isAdded(controllingAnnotation(path))) return null;
   const exact = state.gradeByPath[path];
   if (exact) return exact;
   let cursor = path;
@@ -5511,16 +5759,16 @@ function gradeMarkHtml(path) {
   return `<span class="grade-mark grade-band band-${grade.band}" data-band="${grade.band}" title="${escapeHtml(title)}">${escapeHtml(BAND_LABELS[grade.band].toLowerCase())}</span>`;
 }
 
-// Mirrors `effective_extraction` in reviews.py. The two must agree exactly:
-// this is what the reviewer approves, and that is what gets exported.
+// The reviewed values by run path. A removed list item stays as a null so paths
+// keep their meaning; the Data views skip it, as the export does.
 function effectiveExtraction() {
   if (!state.extraction) return null;
-  const data = JSON.parse(JSON.stringify(state.extraction));
+  const data = JSON.parse(JSON.stringify(reviewDocument()));
   // Shallowest path first, as the backend does. Applying a container override
   // after a leaf override inside it would otherwise discard the leaf, and
   // Object.entries order depends on the order writes happened to arrive.
   const overrides = Object.entries(state.annotations)
-    .filter(([, ann]) => isOverridden(ann))
+    .filter(([, ann]) => isOverridden(ann) && !isAdded(ann))
     .sort((a, b) => pathToParts(a[0]).length - pathToParts(b[0]).length);
   for (const [path, ann] of overrides) {
     if (isRemoved(ann)) removeValueAtPath(data, path);
@@ -5549,10 +5797,7 @@ function removeValueAtPath(obj, path) {
     if (current === null || current === undefined) return;
   }
   const last = parts[parts.length - 1];
-  // A removed array element becomes a null tombstone, never a splice. Splicing
-  // renumbers every later element, so the reviewer's next click lands on a
-  // different element than the one they are looking at — and the export, which
-  // tombstones, disagrees with what they approved.
+  // Splicing would renumber every later item.
   if (Array.isArray(current)) current[Number(last)] = null;
   else delete current[last];
 }
@@ -5581,7 +5826,8 @@ function renderJsonTree(value, path = "", key = null, depth = 0) {
   }
 
   const isArray = Array.isArray(value);
-  const entries = isArray ? value.map((v, i) => [i, v]) : Object.entries(value);
+  const entries = (isArray ? value.map((v, i) => [i, v]) : Object.entries(value))
+    .filter(([i]) => !(isArray && isRemoved(state.annotations[`${path}[${i}]`])));
   const open = " open";
   const openChar = isArray ? "[" : "{";
   const closeChar = isArray ? "]" : "}";
@@ -5772,9 +6018,6 @@ function selectedSourceRanges(path) {
 }
 
 function selectedVerifyExtra(path) {
-  // Verification is an empty entry in version 2. Accepting an uncited value is
-  // still just verification — there is no separate key for it, and the note
-  // field is the reviewer's, not ours to fill.
   return {};
 }
 
@@ -5799,52 +6042,61 @@ function confidenceBand(value) {
 }
 
 function openInlineEdit(path) {
-  if (!path) return;
+  if (!path || state.viewOnly) return;
+  closeEditor();
   state.selectedPath = path;
   state.editingPath = path;
   state.selectedSourceIndex = 0;
   renderExtractionPanel();
   updateSourceEvidenceOverlay();
-  requestAnimationFrame(() => {
-    const input = document.querySelector(`.inline-edit-input[data-path=${CSS.escape(path)}], .inline-edit-select[data-path=${CSS.escape(path)}]`);
-    if (input) {
-      input.focus();
-      if (input.select) input.select();
-    }
-  });
+  focusEditor();
 }
 
 function cancelInlineEdit() {
-  if (!state.editingPath) return;
-  state.editingPath = null;
+  if (!editorOpen()) return;
+  const adding = state.adding;
+  closeEditor();
   renderExtractionPanel();
   updateSourceEvidenceOverlay();
+  focusAddButton(adding);
 }
 
 async function saveInlineEdit(path) {
   if (!path) return;
-  const control = document.querySelector(`.inline-edit-input[data-path=${CSS.escape(path)}], .inline-edit-select[data-path=${CSS.escape(path)}]`);
-  const correctValue = control ? control.value.trim() : "";
-  if (correctValue === "" && control && control.classList.contains("inline-edit-number")) {
+  const id = state.currentId;
+  const adding = state.adding;
+  const control = editorControl();
+  const draft = control ? control.value : "";
+  const value = draft.trim();
+  if (!adding && value === "" && control && control.classList.contains("inline-edit-number")) {
     cancelInlineEdit();
     return;
   }
-  state.editingPath = null;
-  const ok = await saveAnnotation(path, { override: { op: "replace", value: correctValue } });
-  if (!ok) {
-    state.editingPath = path;
-    renderExtractionPanel();
-  }
+  // An added value stays an add when it is edited.
+  const op = adding || isAdded(state.annotations[path]) ? "add" : "replace";
+  closeEditor();
+  const ok = await saveAnnotation(path, { override: { op, value } });
+  if (id !== state.currentId) return;
+  if (ok) focusAddButton(adding);
+  else reopenEditor(adding ? null : path, adding, draft);
+}
+
+// Reopens a refused edit with its text, unless another editor is open.
+function reopenEditor(editingPath, adding, draft) {
+  if (editorOpen()) return;
+  Object.assign(state, { editingPath, adding, draft });
+  renderExtractionPanel();
+  focusEditor();
 }
 
 async function removeInlineEdit(path) {
   if (!path) return;
-  state.editingPath = null;
-  const ok = await saveAnnotation(path, { override: { op: "remove" } });
-  if (!ok) {
-    state.editingPath = path;
-    renderExtractionPanel();
-  }
+  const id = state.currentId;
+  const draft = editorControl()?.value ?? null;
+  const added = isAdded(state.annotations[path]);
+  closeEditor();
+  const ok = added ? await clearAnnotation(path) : await saveAnnotation(path, { override: { op: "remove" } });
+  if (!ok && id === state.currentId) reopenEditor(path, null, draft);
 }
 
 function updateSourceEvidenceOverlay() {
@@ -5956,6 +6208,7 @@ function evidenceCheckHtml(grade) {
 // How the extractor got the value. Old runs have no basis, so their free-text
 // note sits behind a disclosure when a grade is shown.
 function evidenceNoteHtml(path) {
+  if (isAdded(controllingAnnotation(path))) return "";
   const grade = gradeFor(path);
   const entry = reasoningFor(path);
   let html = "";
@@ -6032,7 +6285,8 @@ function wireTableEvents(panel) {
     btn.addEventListener("pointerleave", () => {
       if (!btn.dataset.path) return;
       state.suppressClearHoverPaths.delete(btn.dataset.path);
-      btn.classList.toggle("hover-clear-ready", btn.classList.contains("status-verified"));
+      btn.classList.toggle("hover-clear-ready",
+        btn.classList.contains("status-verified") && !btn.classList.contains("status-added"));
     });
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -6047,6 +6301,25 @@ function wireTableEvents(panel) {
     });
   });
 
+  panel.querySelectorAll("[data-add-item]").forEach(btn => {
+    btn.addEventListener("click", () => openAdd({ kind: "item", list: btn.dataset.addItem }));
+  });
+  panel.querySelectorAll("[data-add-field]").forEach(btn => {
+    btn.addEventListener("click", () => openAdd({ kind: "choose", base: btn.dataset.addField }));
+  });
+  panel.querySelectorAll("[data-add-choice]").forEach(btn => {
+    btn.addEventListener("click", () =>
+      openAdd({ kind: "field", base: btn.dataset.addBase, name: btn.dataset.addChoice }));
+  });
+  panel.querySelectorAll(".add-chooser, .add-row, .inline-edit-actions").forEach(el => {
+    el.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !editorOpen()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelInlineEdit();
+    });
+  });
+
   panel.querySelectorAll(".inline-edit-save[data-path]").forEach(btn => {
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -6054,7 +6327,7 @@ function wireTableEvents(panel) {
     });
   });
 
-  panel.querySelectorAll(".inline-edit-cancel[data-path]").forEach(btn => {
+  panel.querySelectorAll(".inline-edit-cancel").forEach(btn => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       cancelInlineEdit();
@@ -6082,6 +6355,7 @@ function wireTableEvents(panel) {
         await saveInlineEdit(input.dataset.path);
       } else if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         cancelInlineEdit();
       }
     });
@@ -6231,8 +6505,8 @@ function wireTableEvents(panel) {
       e.stopPropagation();
       const cellPath = cell.dataset.path;
       let activeCell = cell;
-      if (state.editingPath && state.editingPath !== cellPath) {
-        state.editingPath = null;
+      if (state.adding || (state.editingPath && state.editingPath !== cellPath)) {
+        closeEditor();
         renderExtractionPanel();
         activeCell = document.querySelector(`.horizontal-table .cell-value[data-path=${CSS.escape(cellPath)}]`) || cell;
       }
@@ -6285,8 +6559,8 @@ function wireTableEvents(panel) {
 function selectTableRow(path, rangeIndex) {
   revealPath(path);
   collapseFinishedSections(path);
-  if (state.editingPath && state.editingPath !== path) {
-    state.editingPath = null;
+  if (state.adding || (state.editingPath && state.editingPath !== path)) {
+    closeEditor();
     renderExtractionPanel();
   }
   // Clear previous highlights including any horizontal table nav state
@@ -6416,7 +6690,6 @@ function buildLeafHtml(key, value, path) {
   if (annStatus === "flagged" && ann) {
     const shown = overrideValue(ann);
     if (shown !== undefined) editDetails += `<div class="flag-correction" style="margin-left:24px">${escapeHtml(String(shown))}</div>`;
-    if (ann.note) editDetails += `<div class="flag-note-display" style="margin-left:24px">${escapeHtml(ann.note)}</div>`;
   }
 
   let valClass = "string";
@@ -6857,8 +7130,8 @@ function updateStats() {
   const reasoned = Object.keys(state.reasoningByPath).length;
   const uncited = document.querySelectorAll(".indicator.uncited").length;
   const total = reasoned + uncited;
-  const nVerified = Object.values(state.annotations).filter(isVerified).length;
-  const nOverridden = Object.values(state.annotations).filter(isOverridden).length;
+  const nVerified = Object.values(state.annotations).filter(ann => isVerified(ann) || isAdded(ann)).length;
+  const nOverridden = Object.values(state.annotations).filter(ann => isOverridden(ann) && !isAdded(ann)).length;
   let msg = `${reasoned}/${total} cited`;
   if (nVerified > 0 || nOverridden > 0) {
     msg += ` \u00b7 ${nVerified} verified`;
@@ -6914,7 +7187,7 @@ function reviewStateCounts() {
   if (!state.extraction) {
     return { total: 0, reviewed: 0, verified: 0, overridden: 0, remaining: 0 };
   }
-  const leafPaths = collectLeafPaths(state.extraction);
+  const leafPaths = collectLeafPaths(reviewDocument());
   const controlling = leafPaths.map(controllingAnnotation).filter(Boolean);
   const verified = controlling.filter(isVerified).length;
   const overridden = controlling.filter(isOverridden).length;
@@ -6931,7 +7204,7 @@ function updateReviewWorkspace() {
   const counts = reviewStateCounts();
   const progress = $("#review-progress");
   if (progress) {
-    progress.innerHTML = `<strong>${counts.reviewed}/${counts.total}</strong> fields audited`;
+    progress.innerHTML = state.viewOnly ? "" : `<strong>${counts.reviewed}/${counts.total}</strong> fields audited`;
   }
 
   const flagJump = $("#flag-jump");
@@ -7038,7 +7311,7 @@ function setSaveStatus(message, status = "") {
 
 function annotationEntry(path, extra = {}) {
   // The wire shape is the stored shape: {} means verified, `override` carries
-  // replace/remove/add, `note` and `reviewer` are optional. Paths are canonical.
+  // replace/remove/add, `reviewer` is optional. Paths are canonical.
   const entry = { path };
   // Attribution rides along when the reviewer has connected an ORCID, and is
   // simply absent when they have not — auditing never requires identifying
@@ -7067,6 +7340,7 @@ function annotationsUrl(articleId, suffix = "") {
 }
 
 async function saveAnnotation(path, extra = {}, options = {}) {
+  if (state.viewOnly) return false;
   const id = state.currentId;  // captured now; the user may navigate mid-flight
   const previous = Object.prototype.hasOwnProperty.call(options, "previous")
     ? options.previous
@@ -7090,18 +7364,26 @@ async function saveAnnotation(path, extra = {}, options = {}) {
     if (!response.ok) {
       // The server states the contract violation; show it rather than a code.
       const detail = await response.json().catch(() => null);
-      throw new Error(detail?.detail || `${response.status} ${response.statusText}`);
+      throw Object.assign(new Error(detail?.detail || `${response.status} ${response.statusText}`),
+        { status: response.status });
     }
     const saved = await response.json();
     if (id !== state.currentId) return true;  // saved, but this view moved on
     if (saved.annotation) state.annotations[path] = saved.annotation;
-    else delete state.annotations[path];
+    else {
+      // A container write changes the entries beneath it.
+      delete state.annotations[path];
+      await loadAnnotations(id);
+      if (id !== state.currentId) return true;
+    }
     setSaveStatus("Saved", "saved");
     return true;
   } catch (err) {
     if (id !== state.currentId) return false;
     if (previous) state.annotations[path] = previous;
     else delete state.annotations[path];
+    if (err.status === 409) await loadAnnotations(id);
+    if (id !== state.currentId) return false;
     setSaveStatus(err.message || "Failed to save annotation", "error");
     return false;
   } finally {
@@ -7112,13 +7394,13 @@ async function saveAnnotation(path, extra = {}, options = {}) {
 }
 
 async function clearAnnotation(path, options = {}) {
+  if (state.viewOnly) return false;
   const id = state.currentId;  // captured now; the user may navigate mid-flight
   // Guard on the controlling entry, not the exact one: a path covered by an
   // ancestor has no entry of its own, and bailing here would make its control
   // look clickable and do nothing. DELETE is a subtree unreview, which is
   // exactly the right request for inherited state.
   if (!controllingAnnotation(path)) return;
-  const previous = state.annotations[path];
   const render = options.render !== false;
   setSaveStatus("Clearing...", "saving");
 
@@ -7128,18 +7410,25 @@ async function clearAnnotation(path, options = {}) {
     const response = await fetch(url, { method: "DELETE" });
     if (!response.ok) {
       const detail = await response.json().catch(() => null);
-      throw new Error(detail?.detail || `${response.status} ${response.statusText}`);
+      throw Object.assign(new Error(detail?.detail || `${response.status} ${response.statusText}`),
+        { status: response.status });
     }
     if (id !== state.currentId) return true;  // cleared, but this view moved on
     // Unreview clears the whole subtree and may re-verify siblings, so the
     // server's resulting frontier is authoritative — reload rather than guess.
     state.suppressClearHoverPaths.delete(path);
     await loadAnnotations(id);
+    if (id !== state.currentId) return true;
+    // Deleting an added value can remove the row that was selected.
+    if (state.selectedPath && getValueAtPath(reviewDocument(), state.selectedPath) === undefined) {
+      state.selectedPath = null;
+    }
     setSaveStatus("Cleared", "saved");
     return true;
   } catch (err) {
     if (id !== state.currentId) return false;
-    state.annotations[path] = previous;
+    if (err.status === 409) await loadAnnotations(id);
+    if (id !== state.currentId) return false;
     setSaveStatus(err.message || "Failed to clear annotation", "error");
     return false;
   } finally {
@@ -7192,7 +7481,7 @@ function renderSchemaErrorBanner() {
   const el = $("#schema-error-warning");
   if (!el) return;
   const problem = state.schemaError;
-  if (!problem) {
+  if (!problem || state.viewOnly) {
     el.style.display = "none";
     return;
   }
@@ -7244,29 +7533,33 @@ function applyAnnotationPayload(payload) {
   for (const ann of (payload?.annotations || [])) {
     state.annotations[ann.path] = ann;
   }
-  state.curationUnlinked = payload?.unlinked || [];
+  state.viewOnly = !!payload?.view_only;
+  state.baseRunId = payload?.base_run_id || null;
   state.curationUnfit = payload?.unfit || {};
   renderReviewErrorBanner();
+  renderViewOnlyNotice();
+  renderSchemaErrorBanner();
   renderCurationWarning();
+}
+
+function renderViewOnlyNotice() {
+  const el = $("#view-only-notice");
+  if (!el) return;
+  el.hidden = !(state.viewOnly && state.baseRunId && !state.reviewError);
+  if (el.hidden) return;
+  const command = `litschema runs activate ${state.currentId} ${state.baseRunId}`;
+  el.innerHTML = `View only. This review is based on run ${escapeHtml(state.baseRunId)}. ` +
+    `Run <code>${escapeHtml(command)}</code> to review it again.`;
 }
 
 function renderCurationWarning() {
   const el = $("#curation-warning");
   if (!el) return;
-  const unlinked = (state.curationUnlinked || []).length;
   const unfit = Object.keys(state.curationUnfit || {}).length;
-  el.hidden = !unlinked && !unfit;
+  el.hidden = !unfit;
   if (el.hidden) return;
-  const parts = [];
-  if (unfit) {
-    parts.push(`${unfit} approved value${unfit === 1 ? "" : "s"} no longer fit${unfit === 1 ? "s" : ""} ` +
-      "the schema and are left out of exports. `litschema validate` lists them.");
-  }
-  if (unlinked) {
-    parts.push(`${unlinked} approved list element${unlinked === 1 ? " is" : "s are"} from another ` +
-      "run and not linked to this one, so export will refuse this article.");
-  }
-  const text = parts.join(" ");
+  const text = `${unfit} approved value${unfit === 1 ? "" : "s"} no longer fit${unfit === 1 ? "s" : ""} ` +
+    "the schema and are left out of exports. `litschema validate` lists them.";
   el.setAttribute("aria-label", text);
   el.querySelector(".mark-tip").textContent = text;
 }
@@ -7278,7 +7571,7 @@ async function loadAnnotations(id) {
 }
 
 async function toggleFieldVerification(path) {
-  if (!path) return;
+  if (!path || state.viewOnly) return;
   // Act on the entry that actually governs this path. Reading only the exact
   // one made a parent-covered field look verified and then, on click, add a
   // second verification underneath instead of clearing what the user saw.
@@ -7302,9 +7595,14 @@ async function toggleFieldVerification(path) {
     await clearAnnotation(path);
     return;
   }
+  // A removed item has to be restored before it can be reviewed.
+  if (isRemoved(state.annotations[path]) && path.endsWith("]")) {
+    selectTableRow(path);
+    return;
+  }
   if (isOverridden(ann) && !state.annotations[path]) {
     setSaveStatus(
-      "A correction on the enclosing section covers this field; edit or clear it there.",
+      "The enclosing record was added or removed whole, so this field has no review of its own.",
       "error",
     );
     return;
@@ -7359,7 +7657,7 @@ function collectReviewablePaths(basePath = null) {
   // resolved through ancestors: an agent that cites a table row once has cited
   // its cells, and requiring an exact per-leaf entry made bulk verification
   // silently unavailable for exactly the nested sections it is most useful for.
-  return collectLeafPaths(state.extraction).filter(path =>
+  return collectLeafPaths(reviewDocument()).filter(path =>
     pathInScope(path, basePath) &&
     !controllingAnnotation(path) &&
     getValueAtPath(state.extraction, path) !== undefined &&
@@ -7368,7 +7666,7 @@ function collectReviewablePaths(basePath = null) {
 }
 
 function verifiedPathsInScope(basePath = null) {
-  return collectLeafPaths(state.extraction).filter(path => {
+  return collectLeafPaths(reviewDocument()).filter(path => {
     if (!pathInScope(path, basePath)) return false;
     const ann = controllingAnnotation(path);
     return !!ann && isVerified(ann);
@@ -7376,7 +7674,7 @@ function verifiedPathsInScope(basePath = null) {
 }
 
 function sectionReviewState(basePath = null) {
-  const leafPaths = collectLeafPaths(state.extraction).filter(path => pathInScope(path, basePath));
+  const leafPaths = collectLeafPaths(reviewDocument()).filter(path => pathInScope(path, basePath));
   const reviewedPaths = leafPaths.filter(path => !!controllingAnnotation(path));
   return {
     total: leafPaths.length,
@@ -7387,6 +7685,14 @@ function sectionReviewState(basePath = null) {
 }
 
 async function bulkVerifyScope(basePath, source) {
+  if (state.viewOnly) return;
+  if (source === "list") {
+    state.suppressClearHoverSections.add(basePath);
+    await saveAnnotation(basePath, {}, { render: false });
+    renderExtractionPanel();
+    updateStats();
+    return;
+  }
   const paths = collectReviewablePaths(basePath);
   if (basePath && paths.length > 0) state.suppressClearHoverSections.add(basePath);
   await bulkVerifyPaths(paths, source);
@@ -7399,10 +7705,12 @@ async function bulkVerifyPaths(paths, source) {
   for (const path of paths) {
     const ok = await saveAnnotation(path, {}, { render: false });
     if (ok) verifiedPaths.push(path);
+    if (state.viewOnly) break;
   }
 
   renderExtractionPanel();
   updateStats();
+  if (state.viewOnly) return;
   // Only failure gets words. What succeeded is visible in every control that
   // changed, and a field left alone shows "No citation" in its own row.
   const failed = paths.length - verifiedPaths.length;
@@ -7410,14 +7718,17 @@ async function bulkVerifyPaths(paths, source) {
 }
 
 async function clearVerifiedScope(basePath = null) {
+  if (state.viewOnly) return;
   const paths = verifiedPathsInScope(basePath);
   let cleared = 0;
   for (const path of paths) {
     const ok = await clearAnnotation(path, { render: false });
     if (ok) cleared++;
+    if (state.viewOnly) break;
   }
   renderExtractionPanel();
   updateStats();
+  if (state.viewOnly) return;
   // Same contract as bulkVerifyPaths: success is visible in the controls that
   // changed, failure has to be said. A later successful clear resets
   // save-status, so a partial failure otherwise finishes looking clean.
@@ -7436,7 +7747,7 @@ function rowCellPaths(rowPath) {
 
 function orderedReviewPaths() {
   if (!state.extraction) return [];
-  const leafPaths = new Set(collectLeafPaths(state.extraction));
+  const leafPaths = new Set(collectLeafPaths(reviewDocument()));
   const ordered = [];
   document.querySelectorAll("tr.clickable[data-path]").forEach(row => {
     const rowPath = row.dataset.path;
@@ -7561,7 +7872,7 @@ function wireBulkReviewActions(panel) {
         if (state.suppressClearHoverSections.has(btn.dataset.path)) return;
         await clearVerifiedScope(btn.dataset.path);
       } else {
-        await bulkVerifyScope(btn.dataset.path, "bulk_section");
+        await bulkVerifyScope(btn.dataset.path, btn.dataset.bulkSource);
       }
     });
   });
