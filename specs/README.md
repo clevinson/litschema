@@ -54,8 +54,7 @@ litschema is alpha software. Until 1.0:
 - Specs describe either current behavior or one explicitly approved target.
   They do not document legacy fallbacks or runtime compatibility shims.
 - Backwards compatibility and legacy-format migration inside the framework are
-  non-goals. Format changes land clean. Conservative review reconciliation
-  between first-class runs is current product behavior, not legacy support.
+  non-goals. Format changes land clean.
 - Existing corpus data is updated in its own (domain) repo when a format
   changes, usually by an agent using the framework's own CLI.
 - Each release states its format changes under **Breaking changes** in
@@ -109,11 +108,12 @@ at the repo root, not here.
 ## Next: multirun
 
 0.1.x shipped the run-shaped on-disk format (`extraction-runs/<run-id>/`,
-`run.json`, `active-run.json`), run-bound reviews, the review app, grading,
-and PyPI publishing. Multirun is planned for 0.2.0 and not started: everything
-that exists because an article can have more than one meaningful run. That covers
-the refinement capability and `/litschema-refine`, review reconciliation and
-proposals, the rest of the `runs` CLI (`trash`/`restore`/`purge`), the
+`run.json`, `active-run.json`), run-bound reviews, the review app, grading, and
+PyPI publishing. One curated file per article, based on one run, replaces
+run-bound reviews. Multirun is planned for 0.2.0 and not started: everything
+that exists because an article can have more than one meaningful run. That
+covers the refinement capability and `/litschema-refine`, moving a review to
+another run, the rest of the `runs` CLI (`trash`/`restore`/`purge`), the
 verifier `#/runs` route and refinement metrics, and run selection beyond
 publish-activates. It will be developed spec-first; the reasoning so far is in
 `refinement/decisions.md`.

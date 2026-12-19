@@ -67,21 +67,39 @@ run is the current one.
 }
 ```
 
-## `review.json`
+## `curated.json`
 
-One entry per reviewed value. An empty entry means verified. `override`
-replaces, removes, or adds a value.
+One file per paper, holding a person's approvals, corrections, removals and
+additions. The top-level `run` names the base run, and every path is a position
+in that run. Each entry also names the run. If a git merge mixes entries from
+two runs, `litschema validate` reports it.
 
 ```json
 {
   "version": 2,
-  "fields": {
-    "experiments[0]": {},
-    "experiments[0].ph": {
-      "override": {"op": "replace", "value": 6.5},
-      "note": "table 2 corrects the prose"
-    },
-    "experiments[1].yield": {"override": {"op": "remove"}}
-  }
+  "run": "RUN_1",
+  "values": {
+    "focus_areas[0]": {"value": "soil_health", "source": "RUN_1"},
+    "site.country": {"value": "Canada", "source": "RUN_1"},
+    "tillage": {"value": "no_till", "run": "RUN_1"},
+    "treatments[2].rate": {"value": null, "source": "RUN_1"}
+  },
+  "removed": [
+    {"path": "focus_areas[1]", "run": "RUN_1"},
+    {"path": "treatments[3]", "run": "RUN_1"}
+  ],
+  "added": [{"list": "focus_areas", "value": "agronomic", "run": "RUN_1"}]
 }
 ```
+
+- `values` holds single values, approved or corrected. `null` means the paper
+  doesn't report it. `source` is the run the value was reviewed on. A field a
+  person filled in has `run` instead, like `tillage` here, and is never `null`.
+- `removed` lists the list items a person removed. Each has `run`.
+- `added` lists the items a person added. They follow the run's own items, in
+  the order shown. Each has `run`.
+- `reviewer` is optional on any entry.
+
+Review state is not stored. A value is verified when it equals the base run's
+value and corrected when it differs. litschema deletes a file with no
+decisions. After a hand edit, run `litschema validate`.

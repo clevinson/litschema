@@ -141,9 +141,10 @@ litschema agent record-extraction {article_id}
 
 This consumes the two staged files into an immutable run directory
 (`data/papers/{article_id}/extraction-runs/<run-id>/`), records the schema and
-input hashes in `run.json`, and activates the run (`active-run.json`). If it
-exits nonzero, read the error; publication refuses to proceed rather than
-recording an incomplete run.
+input hashes in `run.json`, and activates the run (`active-run.json`). If the
+paper has been reviewed, the run is published and not activated, and the
+command says so. If it exits nonzero, read the error; publication refuses to
+proceed rather than recording an incomplete run.
 
 **Never pass `--model` or `--provider` describing yourself.** You cannot
 observe which model you are; a model's belief about its own identity is not
@@ -200,7 +201,8 @@ values not visible in the document.
 Before finishing, verify:
 - [ ] the staged extraction passed validation before publishing
 - [ ] `data/papers/{article_id}/agent-reasoning.json` exists and passes reasoning validation
-- [ ] `agent record-extraction` exited 0 (run published and activated; staged files consumed)
+- [ ] `agent record-extraction` exited 0 (run published, and activated unless
+  the paper has been reviewed; staged files consumed)
 - [ ] Bibliographic backfill was attempted via `meta set --source auto` (with `--doi ... --sync` when a DOI was visible; transcription only as the fallback)
 - [ ] Every non-identifier leaf field in the extraction has a corresponding reasoning entry with a `basis`, and a `note` when the basis is not `stated`
 - [ ] All `source_lines` reference real line numbers from the markdown

@@ -30,14 +30,14 @@ filter; it also governs prev/next on a document. Document pages have no filter
 UI. An article whose run extracted no fields reads "Nothing extracted".
 
 Live today: both routes, the dataset overview with progress aggregation, the
-document review against an explicit active run, deep links that survive reload
-and the back button, and explicit surfacing of a corrupt review file.
+document review of the active run, deep links that survive reload
+and the back button, and explicit reporting of a broken curated file.
 
-Pending: any UI for supplying omitted values. The `add` op works end to end
-through the API; the document view exposes no affordance for it.
+Live today also: one-by-one review of simple lists, Add item and Add field, and
+view-only pages. Pending: adding or removing a whole record.
 
 Browser coverage lives in `tests/browser_verify_flow.py`, which drives the real
-click path and asserts both what lands in `review.json` and what the page
+click path and asserts both what lands in `curated.json` and what the page
 renders. It runs against a copy of a fixture project in a temp directory,
 serving it itself, so it never touches a real one. It is not in the pytest
 suite because playwright is not a project dependency.
@@ -48,9 +48,9 @@ cannot detect a control that renders but does nothing, which is how a v1 status
 key, a parse-time dead zone, and a `?view=review` routing bug all shipped past
 a green suite.
 
-`litschema verify` is the loopback-only human review application. It consumes
-active runs and run-bound reviews but does not own their storage or lifecycle.
-Source metadata is owned by `specs/bib-metadata/spec.md`.
+`litschema verify` is the loopback-only human review application. It reads runs
+and curated files, and owns the storage of neither. Source metadata is owned by
+`specs/bib-metadata/spec.md`.
 
 ## Launch and distribution
 
@@ -93,7 +93,7 @@ One application shell exposes two route-level pages:
 | route | purpose |
 |---|---|
 | `#/` | dataset summary and work queue |
-| `#/doc/{article-id}` | one document's active-run review |
+| `#/doc/{article-id}` | one document's active run, with its review if that is the base run |
 
 The hash-route shell is also where future run-level visibility will hang — a
 route showing each article's runs and their states. That surface is planned
@@ -133,12 +133,13 @@ Unknown routes render a recoverable not-found view.
 The summary lists every assembled article, including articles with no active
 run. It reports source metadata, what produced the active run (model, effort,
 extraction time), active schema hash, extraction and reasoning availability,
-effective review progress, and override count. Reporting provenance per row is
-what makes an inconsistent extraction visible: one document run by a different
-model, at a different effort, or long apart from the rest shows up by
-comparison, which no single document view can reveal. Extraction time is its
-own column so dates align and can be scanned; counts are right-aligned so
-magnitudes compare at a glance.
+review progress and override count. Progress and drift come from the base run
+when the article has a review. The drift marks name that run when it isn't the
+active one. Reporting provenance per row is what makes an inconsistent
+extraction visible: one document run by a different model, at a different
+effort, or long apart from the rest shows up by comparison, which no single
+document view can reveal. Extraction time is its own column so dates align and
+can be scanned; counts are right-aligned so magnitudes compare at a glance.
 
 An article whose active run produced no reviewable field is reported as having
 nothing extracted, not as complete, and does not count toward the completed
@@ -149,8 +150,8 @@ Metrics are schema-derived; no ERW field names are hard-coded.
 ### Progress metrics
 
 `specs/reviews/spec.md` owns effective state for a path. The verifier API owns
-aggregation. It interprets fields with the schema whose hash the displayed
-active run records, and distinguishes two ways that can go wrong.
+aggregation. It reads the base run when the article has a review, and the
+active run otherwise, through the current schema. Two things can go wrong.
 
 **Unresolvable** — the project schema does not resolve, or the run records no
 usable schema hash. Nothing can be computed, so the API sets `schema_error` and
@@ -173,39 +174,37 @@ the extractor already produced and needs no schema at all.
 **Source drift** is the third condition, and independent of the schema. The
 run records the hash of the `article.md` it cited (`inputs.prepared_text`).
 WHEN the article's current `article.md` hashes differently, THEN the API sets
-`source_drift` to the reason on the article's listing entry and on the
-`/api/markdown/{id}` and `/api/rendered/{id}` payloads, and the client marks
-the article in the overview and shows a warning mark beside the Extraction
-Review heading, with the reason in its tooltip. Counts are unaffected and nothing is blocked:
-the values are what they were, only the lines they cite may have moved. An
-article with no `article.md`, no active run, or a run without a text hash
-reports `null`.
+`source_drift` to the reason on the article's listing entry, and on the
+`/api/markdown/{id}` and `/api/rendered/{id}` payloads. The listing checks the
+run its progress comes from, and the text routes check the active run. The
+client marks the article in the overview and shows a warning mark beside the
+Extraction Review heading, with the reason in its tooltip. Counts are
+unaffected and nothing is blocked: the values are what they were, only the
+lines they cite may have moved. An article with no `article.md`, no active run,
+or a run without a text hash reports `null`.
 
-For a valid active run with a resolved schema, it returns:
+For a valid run with a resolved schema, it returns:
 
-- `field_paths`: canonical leaf paths in the raw active extraction plus the
-  leaves contributed by `add` overrides, excluding every slot marked
-  `identifier: true`; containers are not leaves. Slots the extraction omitted
-  and no reviewer has supplied never enter the denominator;
+- `field_paths`: canonical leaf paths in that run's extraction plus the
+  leaves of items and fields a person added, excluding the root record's
+  identifier; containers are not leaves. Slots the extraction omitted and no
+  reviewer has supplied never enter the denominator;
 - `n_fields = len(field_paths)`;
-- `n_verified`: paths controlled by exact or ancestor verification without an
-  override;
-- `n_overridden`: paths controlled by an exact or terminal ancestor
-  replace/remove override;
+- `n_verified`: paths whose approved value equals the run's;
+- `n_overridden`: paths whose approved value differs, removed items and paths
+  inside them, and added paths;
 - `n_reviewed = n_verified + n_overridden`;
 - `n_unreviewed = n_fields - n_reviewed`;
 - `review_progress = n_reviewed / n_fields` when `n_fields > 0`, otherwise
   `1.0` for a valid zero-leaf extraction;
-- `is_complete = true` only when a valid active run exists and
-  `n_reviewed == n_fields`.
+- `is_complete = true` only when a valid run exists and `n_reviewed ==
+  n_fields`.
 
-A note does not affect counts. A parent entry counts each raw descendant leaf
-once. A terminal container override counts the raw leaves under that container;
-replacement-only leaves do not change the denominator. Invalid review paths or
-a corrupt review file set `review_error` and make all review counts, progress,
-and completion `null`; the API never reports them as zero. An article without a
-valid active run reports `n_fields = 0`, review counts `0`, progress `0.0`, and
-`is_complete = false`.
+A removed item counts each of its leaves once. A broken curated file
+(`specs/reviews/spec.md`) sets `review_error` and makes all review counts,
+progress, and completion `null`; the API never reports them as zero. An article
+with no valid run reports `n_fields = 0`, review counts `0`, progress `0.0`,
+and `is_complete = false`.
 
 ### Document pane
 
@@ -240,15 +239,12 @@ re-converted with the current converter (`litschema prepare-text <id>
 
 ### Document review
 
-The document route shows article metadata, prepared text/PDF, active extraction,
-reasoning evidence, and review controls. It displays the active run ID and
-schema identity prominently. Stored entries and effective inherited review
-state are distinguishable. Replace/remove overrides show both raw and effective
-values; notes do not change state.
+The document route shows article metadata, prepared text/PDF, active
+extraction, reasoning evidence, and review controls. It names the model that
+produced the run, and the Data and JSON views show the reviewed values.
 
-Writes identify the displayed run explicitly. If another process changes
-`active-run.json`, the page does not silently retarget a pending edit: it
-requires reload or explicit acknowledgement. Articles without an active run
+Every write names the displayed run. If `active-run.json` changes, an open page
+keeps writing to the run it shows. Articles without an active run
 retain metadata/PDF access and show a clear extraction placeholder.
 
 An override is refused with 409 when the run's schema is unresolvable *or*
@@ -258,6 +254,11 @@ asserts the extractor was right about what is already there and consults no
 schema, so a schema edit that never touched the field in front of a reviewer
 does not strand them mid-audit. The document view disables typed editors and
 says why before the reviewer starts, rather than after an edit fails.
+
+For an unreviewed paper, the drift messages suggest re-extracting. For a
+reviewed paper, the overview tooltips, both drift banners and the 409 say that
+the review keeps this run, and that using a new run means undoing the review
+first.
 
 #### Feedback
 
@@ -293,17 +294,47 @@ behind them, resolving evidence through ancestors under
 `specs/extraction/spec.md`. It never overwrites an existing override: a value a
 human already corrected is not re-verified by a section-wide action.
 
-#### Supplying omitted values
+#### View only
 
-The `add` override defined by `specs/reviews/spec.md` works end to end through
-the annotation API: a client may append past the raw basis, and added leaves
-enter the review denominator. The verifier exposes no affordance for it — no
-show-all-fields toggle, no array add control, and no distinct rendering for
-human-supplied values.
+A page is view only when the review is based on another run, when the curated
+file is broken, or when the review can't be loaded. It shows no check, edit,
+delete or Add controls and no review state, and shortcuts save nothing.
 
-That UI is deliberately unspecified here rather than specified-and-unbuilt.
-Its requirements, including why added values must render distinctly from
-uncited extracted ones, return to this spec when the affordance ships.
+- When the review is based on another run, the page names that run and gives
+  the `litschema runs activate` command that makes it active again.
+- When the curated file is broken or the review didn't load, a banner gives the
+  reason.
+
+The server also refuses the write (`specs/reviews/spec.md`). After any 409 the
+page reloads the review.
+
+#### Lists, Add item and Add field
+
+- A simple list has one row per item, with its own source, grade and control.
+  A list of two or more has a checkmark beside its name. One click accepts
+  what is left, with or without citations, and keeps corrections. When every
+  item is decided, the checkmark clears the verified ones.
+- A removed item stays in its row, crossed out, with a visible restore button.
+  The Data and JSON views leave it out.
+- Add item sits under a simple list. Add field sits under the paper and each
+  record, and offers only simple fields it lacks or holds as empty lists.
+- Enter saves and Esc cancels. A refused save shows the server's message and
+  keeps the typed text.
+- An added value counts as verified on the page, shows no evidence, and can be
+  edited or deleted. Clicking its check opens the editor.
+- Add is off when the schema has changed since the run. Only added values can
+  then be deleted. Restore and the checkmarks still work.
+
+#### Loading and items that move
+
+- While a paper loads, the page shows no controls. Late answers for an earlier
+  paper are dropped.
+- While an added item is being saved or deleted, its list takes no other
+  decision. A bulk action blocks every other decision until it ends.
+- A change to an added item sends the value its row was showing as `expected`.
+  If the item moved, the server refuses, the rows reload, and the typed text
+  follows the item. If the item is gone, the text waits in the Add box, which
+  can't be saved until someone clicks into it.
 
 #### Editing free text
 
@@ -396,6 +427,10 @@ from the server (`band` on each field of `/api/grades`), so the review app and
   <model> · checked by <grader model>".
 - Review order: document order, graded or not. Previous/Next follow the
   table.
+- Flag counter: beside the review progress, the number of unreviewed fields
+  whose grade is medium, low, or can't verify, hidden when there are none.
+  Each click selects the next one in document order, opens its section if
+  collapsed, and wraps after the last.
 - Overview: a sortable Flags column counts medium, low, and can't-verify fields
   in the current grade, with a dash for ungraded documents and `?` when the
   grade file is unreadable. A "Flagged" chip, shown when any document has
@@ -457,7 +492,7 @@ remote URL and that Google Fonts and Shoelace stay out.
 - Core UI assets and behavior are local and offline.
 - All assembled articles remain visible, including those without active runs.
 - Each document edit is bound to the run displayed when the edit began.
-- Stored and effective review state are not conflated.
+- A paper's review changes only through its base run.
 - Route state is deep-linkable and recoverable.
 - Traversal-shaped IDs fail as 404s.
 
@@ -501,24 +536,32 @@ Implementation coverage must replace brittle source-substring assertions with:
   fields written by a bulk action, which accept their next click directly;
 - bulk verification of a section whose evidence is cited only on an ancestor,
   and preservation of existing overrides within it;
-- exact active-run schema selection, unavailable-schema errors, and review
-  metric formulas for no-run, zero-leaf, verified, overridden, parent-covered,
-  terminal-container, invalid-path, and corrupt-review cases;
+- unavailable-schema errors, and review counts for no-run, zero-leaf, verified,
+  overridden, added, and broken-file cases;
 - `source_drift` reported on the listing, markdown and rendered routes once
   `article.md` changes after the run, with counts intact, and `null` without a
   run or without text;
-- document selection, raw/effective values, inherited parent coverage,
-  replace/remove overrides, notes, and no-active-run placeholders;
+- document selection, corrections, removals, and no-active-run placeholders;
+- view only: the notice and command, no controls, no writes from shortcuts,
+  a 409 turning an old tab view only with its typed text kept, and a broken or
+  unloaded review;
+- progress from the base run when another run is active;
+- the list checkmark accepting what is left with one request and keeping
+  corrections, and a removed item crossed out, left out of Data, and restored;
+- Add item and Add field: the fields offered, refused blank and repeated items,
+  editing, deleting, and Add off after a schema change;
+- no writes while a paper loads, no write to the wrong paper, and busy lists
+  and bulk actions blocking other decisions;
+- a moved or deleted added item refused, with its text kept;
 - server-recomputed summaries after review writes, explicit refresh after CLI
-  file changes, and stale displayed-run protection when active selection changes
-  concurrently;
+  file changes;
 - offline startup with external network blocked, zero core external requests,
   and graceful optional ORCID failure;
 - parity for document loading, typed filters, keyboard navigation, view modes,
   bibliography editing, review round trips, evidence navigation, PDF/markdown
   views, theme, and URL persistence;
-- active-run-schema-derived typed editors, refusal to fall back to the current
-  schema, and accessibility-oriented DOM checks;
+- typed editors from the current schema, refusal of edits when the run's schema
+  differs, and accessibility-oriented DOM checks;
 - independent API contract tests for IDs, active and explicit run reads, review
   writes, and absence of run mutation endpoints;
 - loopback CLI wiring and concise launch failures.

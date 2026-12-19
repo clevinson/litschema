@@ -7,8 +7,8 @@
 
 A run directory is a complete, published extraction attempt; its extraction,
 reasoning, and run.json never change after publication. The only activation is
-the publisher's: publishing a complete non-error run atomically activates it
-(`specs/article-store/spec.md`).
+the publisher's: publishing a complete non-error run of a paper nobody has
+reviewed atomically activates it (`specs/article-store/spec.md`).
 """
 
 from __future__ import annotations
@@ -111,10 +111,6 @@ class RunFiles:
     @property
     def run_json(self) -> Path:
         return self.run_dir / "run.json"
-
-    @property
-    def review(self) -> Path:
-        return self.run_dir / "review.json"
 
     def read_run_json(self) -> dict:
         return json.loads(self.run_json.read_text())
@@ -375,8 +371,19 @@ def run_summary(run: RunFiles, *, active_run_id: str | None) -> dict:
         "created_at": text(record.get("created_at")),
         "schema_hash": text(record.get("schema_hash")),
         "model": text(agent.get("model")),
-        "reviewed": run.review.is_file(),
+        "reviewed": _is_review_source(run),
     }
+
+
+def _is_review_source(run: RunFiles) -> bool:
+    """Whether the paper's review is based on this run."""
+    from .curated import ReviewCorruptError, base_run
+
+    try:
+        base = base_run(run.article)
+    except ReviewCorruptError:
+        return False
+    return base is not None and base.run_id == run.run_id
 
 
 def _hash_file(path: Path, what: str) -> str:
@@ -488,11 +495,13 @@ def publish_run(
     Reads ``agent-extraction.json`` (and ``agent-reasoning.json`` when present)
     from the article root, computes the reproduction hashes, stages the run
     outside its final path, renames it into place atomically, and — for a
-    complete non-error run — activates it. Staged article-root files are
-    consumed (removed) on success.
+    complete non-error run of an article with no curated file — activates it.
+    Staged article-root files are consumed (removed) on success.
 
     Returns ``(run, activated)``.
     """
+    from .curated import has_curated
+
     staged_extraction = files.staged_extraction
     if not staged_extraction.is_file():
         raise RunPublishError(f"no staged extraction at {staged_extraction}")
@@ -551,7 +560,7 @@ def publish_run(
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
-    activated = not error_marker
+    activated = not error_marker and not has_curated(files)
     if activated:
         # Roll the run directory back if activation fails. Leaving a complete
         # but inactive run behind reports failure while the store says an
@@ -562,10 +571,10 @@ def publish_run(
             shutil.rmtree(run.run_dir, ignore_errors=True)
             raise
 
-    # Past this point the run is published and active: the command has already
-    # succeeded. Clearing the staging files is tidying, so a failure here must
-    # not turn a successful publication into a reported failure — which would
-    # invite a retry that publishes the same extraction twice.
+    # Past this point the run is published: the command has already succeeded.
+    # Clearing the staging files is tidying, so a failure here must not turn a
+    # successful publication into a reported failure — which would invite a
+    # retry that publishes the same extraction twice.
     for staged in (staged_extraction, staged_reasoning):
         try:
             staged.unlink(missing_ok=True)

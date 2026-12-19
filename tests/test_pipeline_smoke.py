@@ -139,7 +139,7 @@ def test_every_read_endpoint_serves_an_extracted_article(client) -> None:
     bibliography = client.get(f"/api/bibliography/{article_id}").json()
     assert bibliography["title"]
 
-    annotations = client.get(f"/api/annotations/{article_id}/{run_id}").json()
+    annotations = client.get(f"/api/curation/{article_id}/{run_id}").json()
     assert annotations["annotations"] == []
     assert annotations["review_error"] is None
 
@@ -170,7 +170,7 @@ def test_a_review_write_moves_the_numbers_the_cli_reports(client, run_cli) -> No
     run_id = listing[article_id]["active_run_id"]
 
     saved = client.put(
-        f"/api/annotations/{article_id}/{run_id}", json={"path": "site_country"}
+        f"/api/curation/{article_id}/{run_id}", json={"path": "site_country"}
     )
     assert saved.status_code == 200, saved.text
     assert saved.json()["state"] == "verified"
@@ -180,7 +180,7 @@ def test_a_review_write_moves_the_numbers_the_cli_reports(client, run_cli) -> No
     assert after[article_id]["n_reviewed"] == 1
 
     assert "1 articles with reviews" in run_cli("status").output
-    assert "(1 entries on active runs)" in run_cli("status").output
+    assert "(1 decisions)" in run_cli("status").output
 
 
 def test_an_override_survives_into_the_export(client, run_cli) -> None:
@@ -190,7 +190,7 @@ def test_an_override_survives_into_the_export(client, run_cli) -> None:
     ]["active_run_id"]
 
     corrected = client.put(
-        f"/api/annotations/{article_id}/{run_id}",
+        f"/api/curation/{article_id}/{run_id}",
         json={"path": "site_name", "override": {"op": "replace", "value": "Corrected Site"}},
     )
     assert corrected.status_code == 200, corrected.text

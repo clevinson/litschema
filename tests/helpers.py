@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
-from litschema.runs import is_error_marker
+import pytest
+
+from litschema.articles import article_files
+from litschema.config import LitSchemaConfig
+from litschema.runs import is_error_marker, run_files
 
 TEST_RUN_ID = "01TESTRUN0000000000000000A"
+RUN_B = "01TESTRUN0000000000000000B"
 
 
 def _try_json(text: str):
@@ -161,3 +167,63 @@ def make_pdf(path: Path, *, title: str = "Soil carbon study") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(path)
     return path
+
+
+def review_test_run(
+    article_dir: Path, fields: dict, *, run_id: str = TEST_RUN_ID, schema=None
+) -> None:
+    """Record review decisions against a test run, one per run path.
+
+    ``{}`` accepts the run's value; an ``override`` corrects, removes or adds.
+    """
+    from types import SimpleNamespace
+
+    from litschema.articles import ArticleFiles
+    from litschema.reviews import upsert_review
+    from litschema.runs import RunFiles
+
+    cfg = SimpleNamespace(article_store_dir=article_dir.parent)
+    run = RunFiles(ArticleFiles(cfg, article_dir.name), run_id)
+    for path, entry in fields.items():
+        upsert_review(run, path, entry, schema=schema)
+
+
+def make_cfg(project: Path) -> LitSchemaConfig:
+    return LitSchemaConfig(
+        config_path=project / "litschema.yaml",
+        project_root=project,
+        data_dir=project / "data",
+        schema_dir=project / "schema",
+        references_dir=project / "references",
+        tracking_xlsx=project / "t.xlsx",
+        paper_inbox_dir=project / "papers-inbox",
+        static_site_dir=project / "static-site",
+        article_store_dir=project / "data" / "papers",
+        raw={},
+    )
+
+
+def make_run(tmp_path: Path, extraction: dict, run_id: str = TEST_RUN_ID):
+    files = article_files(make_cfg(tmp_path), "a")
+    files.article_dir.mkdir(parents=True, exist_ok=True)
+    files.metadata.write_text(json.dumps({"id": "a"}))
+    publish_test_run(files.article_dir, extraction, run_id=run_id)
+    return run_files(files, run_id)
+
+
+UNOPENABLE = ["no permission", "directory", "broken symlink"]
+
+
+def make_unopenable(path: Path, how: str) -> None:
+    """Put something at ``path`` that can't be read as a file."""
+    if how == "no permission":
+        if os.geteuid() == 0:
+            pytest.skip("root reads any file")
+        path.touch()
+        path.chmod(0)
+        return
+    path.unlink(missing_ok=True)
+    if how == "directory":
+        path.mkdir()
+    else:
+        path.symlink_to(path.parent / "nowhere.json")

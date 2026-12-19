@@ -7,12 +7,14 @@ litschema status                   counts: inbox, articles, runs, reviews
 litschema assemble                 inbox PDFs into article folders (offline)
 litschema prepare-text <id>|--all  PDF -> article.md and figures (offline)
 litschema meta show|set|sync <id>  bibliographic metadata, provenance-tagged
-litschema validate [target]        validate extractions against the schema
+litschema validate [target]        validate extractions against the schema, and
+                                   curated files when no target is given
 litschema grade <id>|--all         score each value against its cited lines
 litschema runs list|activate       list published runs; choose the active one
 litschema verify [--port 8000]     local review app (loopback only)
-litschema export [-f jsonl|csv]    values with corrections, plus an audit file;
-                                   refuses older-schema runs unless --allow-stale
+litschema export [-f jsonl|csv]    values with your decisions, plus an audit
+                                   file; refuses runs on an older schema
+                                   unless --allow-stale
 litschema mcp                      DuckDB store served over MCP (experimental)
 litschema skills install           install the agent skills
 litschema agent ...                steps the extraction skill calls

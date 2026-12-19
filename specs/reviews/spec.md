@@ -2,313 +2,299 @@
 
 Status: partially current.
 
-A review is a compact, run-bound overlay on immutable extracted data. This spec
-owns exact-path entries, effective review state, hierarchy, canonical storage,
-optional attribution, and corrupt-review behavior. Conflicting edits are
-resolved by merging, not by the format.
+Each article has at most one review, saved in `curated.json`. The review is
+based on one run, called the base run. This spec owns the file's format, the
+decisions a person can make, the review states litschema works out from them,
+and the effective document that other commands read.
+
+## Principles
+
+1. **Two records.** A run records what a model extracted, with its citations.
+   The curated file records what a person decided. litschema works out review
+   state, progress and exported data from the two and never stores them.
+2. **Only a person's decision changes the file.** Publishing a run, changing
+   the schema, grading and upgrading litschema never write it. A coding agent
+   may edit it when a person asks for a specific change. When a person asks,
+   litschema may fill in a missing reviewer. A grade never counts as approval.
+3. **One base run.** litschema never guesses that values in two runs are the
+   same.
+4. **Git is the history.** The file holds current state only.
+5. **A broken file is never an empty one.** It blocks its own article until a
+   person fixes or removes it.
+6. **Plain files and a check.** The file is plain JSON. `litschema validate`
+   checks it after a hand edit.
 
 ## Implementation status
 
-Live today: the stored model, effective state, canonical hierarchy, the `add`
-op, subtree unreview, corrupt handling, and the run-explicit annotation API.
-Version 1 is gone rather than migrated — its keys are rejected as corrupt.
+Live today: everything below.
 
-The verifier frontend reads and writes these endpoints: status rendering,
-progress counting, bulk selection, and clearing all resolve a path's
-controlling entry — the exact one, else the nearest stored ancestor — so
-container coverage behaves the same on screen as it does in the store. Export,
-the explore store, and progress aggregation read v2 as well.
+Not built:
 
-Pending: carrying the human-origin mark of an `add` to consumers, both in the
-verifier and in the export audit sidecar (see the `add` op under Effective
-state and overlay).
+- moving a review to another run;
+- matching records between runs;
+- scoring other runs against a review;
+- clearing a whole review in one step;
+- choosing one extraction for the whole project;
+- adding or removing a whole record in the review app. The review endpoint
+  can do both;
+- approving an empty list, or a field the run left out, as truly empty. A
+  `null` the run holds can be approved.
+
+litschema does not read or convert `review.json`, the older file inside a run.
 
 ## Stored model
 
-Each run may contain `review.json`:
+`data/papers/<article-id>/curated.json`:
 
 ```json
 {
   "version": 2,
-  "fields": {
-    "experiments[0]": {},
-    "experiments[0].ph": {
-      "override": {"op": "replace", "value": 6.5},
-      "note": "table 2 corrects the prose"
-    },
-    "experiments[1].yield": {
-      "override": {"op": "remove"}
-    },
-    "experiments[4]": {
-      "override": {"op": "add", "value": {"id": "E5", "ph": 7.1}},
-      "note": "appendix B trial, missed by the agent"
-    }
-  }
+  "run": "RUN_1",
+  "values": {
+    "focus_areas[0]": {"value": "soil_health", "source": "RUN_1"},
+    "site.country": {"value": "Canada", "source": "RUN_1"},
+    "tillage": {"value": "no_till", "run": "RUN_1"},
+    "treatments[2].rate": {"value": null, "source": "RUN_1"}
+  },
+  "removed": [
+    {"path": "focus_areas[1]", "run": "RUN_1"},
+    {"path": "treatments[3]", "run": "RUN_1"}
+  ],
+  "added": [{"list": "focus_areas", "value": "agronomic", "run": "RUN_1"}]
 }
 ```
 
-There is at most one entry per exact path. Paths use property segments and
-bracket indices with no leading dot, for example
-`experiments[0].measurements[1].ph`. A path may name a container or leaf.
-A `replace` or `remove` path must resolve against the extraction in the same
-run; an `add` path must not, and is instead validated against the schema as
-described below.
+- The top-level `run` names the base run. Every path is a position in that run.
+  Runs never change, so paths stay correct.
+- Every entry names the run its path refers to, and it must equal the base
+  run. A git merge of two reviews based on different runs then leaves a broken
+  file, so no decision lands on the wrong run.
+- A value the run holds names it as `source`: the run the person was looking
+  at. A filled field, a `removed` entry and an `added` entry name it as `run`.
+  In version 2, no entry has both.
+- `values` holds approved and corrected values, one per leaf path. Each is a
+  single value or `null`, never a list or object. `null` means a person decided
+  the paper reports no value. A filled field can't be `null`.
+- `removed` lists the list items a person removed. Nothing else may sit at or
+  beneath one.
+- `added` lists the items a person added. Each is stored whole.
+- Order in `added` sets position. The first item added to a list comes right
+  after the run's last item, and the next one follows it.
+- `values` never holds a whole list. A list the run left out, left empty or
+  holds as `null` gets one `added` entry per item.
+- `reviewer` is optional on any entry and can't be blank. The review endpoint
+  accepts an ORCID iD and stores it in standard form.
+- There are no review notes. The extractor's `note` in `agent-reasoning.json`
+  is separate.
 
-An entry has optional `override`
-(`{"op":"replace","value":...}`, `{"op":"remove"}`, or
-`{"op":"add","value":...}`), optional `note`, and optional `reviewer`.
-An empty object means verified. Neither a note nor a reviewer creates another
-state. Keys sort, writes replace atomically, and a file with no entries is
-absent.
+The file is UTF-8. litschema replaces it atomically, with `values` and `removed` sorted by
+path. It deletes a file with no decisions.
 
-`reviewer` holds an identifier for the person who reviewed the path. This
-release writes ORCID iDs and validates them as such; the field is specified as
-an identifier rather than as an ORCID so that supporting another kind later is
-additive rather than a change of meaning.
+## Base run
 
-`reviewer` is deliberately optional. Someone auditing their own documents
-gains nothing from asserting who they are, and requiring it would put a login
-in front of the first thing a new user does. A shared project is different, so
-the field exists and is recorded whenever a reviewer identifies themselves.
+- WHEN an article has no curated file, THEN its first decision picks the base
+  run: the run that decision was made on. It must be published and not an
+  error marker.
+- WHEN an article has a curated file, THEN only its base run can be reviewed.
+  Other runs are view only. The server refuses a decision on one with 409 and
+  changes nothing.
+- WHEN the last decision is undone, THEN the file is deleted, and the next
+  decision picks a base run again. The base run must be active for a person to
+  undo decisions in the review app. Undoing them all deletes the review, so
+  commit the file to git first.
 
-Where the project is a Git repository, history remains the stronger record —
-author, timestamp, and a diff, none of it self-asserted. The stored field
-complements that rather than replacing it, and covers the case the framework
-must also serve: a project with no repository at all, where nothing else can
-carry attribution. Because a repository is the available signal that work may
-be shared, `doctor` reports unattributed entries only inside one; outside, a
-project is presumed local and anonymous review is simply how it works.
+Publishing or activating a run never changes the base run
+(`specs/article-store/spec.md`).
 
-Absence carries no review state. A field the extraction omitted is simply
-absent: the model does not record that a human confirmed an omission, and
-nothing writes `null` or an empty value into the extraction to represent one.
-An omitted field becomes reviewable only when a human supplies it with `add`.
+## Decisions
 
-One entry per path also means one reviewer per path. Version 1 keyed entries by
-author and so could hold competing reviews of the same field; version 2
-deliberately does not — `reviewer` records who last reviewed a path, not a set
-of opinions about it. Two reviewers work in separate clones and reconcile by
-merging `review.json`. Blind double-extraction with adjudication is a stated
-non-goal for v1 (`specs/README.md` § Scope boundaries) and would require a
-format change, not an additive one.
-
-Legacy `signal`, `author`, `base_extraction_sha256`, `override_value`, and
-`__remove__` fields are invalid in version 2. Pre-release data is rewritten by
-its owning repository; runtime readers do not support both shapes.
-
-## Effective state and overlay
-
-| controlling entry | effective state |
+| decision | stored as |
 |---|---|
-| exact or nearest verifying ancestor, no override | verified |
-| exact or nearest entry with replace/remove/add override | overridden |
-| no exact or ancestor entry | unreviewed |
+| accept a value | a `values` entry equal to the run's value |
+| correct a value | a `values` entry that differs from the run's value |
+| clear a value | a `values` entry of `null` |
+| fill in a field the run left out | a `values` entry with `run` and no `source` |
+| remove a list item | a `removed` entry |
+| add a list item | an `added` entry |
 
-A more specific entry may refine a verifying ancestor. A replace/remove
-override on an object or array container is terminal: descendant review entries
-beneath that path are invalid. The override defines the complete effective
-container or removes it. An `add` is likewise terminal at its path: the added
-value is supplied whole, so descendant entries beneath it are invalid.
+- litschema converts each value to its slot's type, because a browser sends
+  every edit as text. It refuses a value that doesn't fit, and an added record
+  that doesn't fit its class.
+- litschema refuses a blank correction, filled field or added item.
+- Only a list item can be given as a whole object. litschema refuses to fill in
+  a missing object.
+- litschema refuses a simple added item that is already in the list, as
+  reviewed so far. A person may correct one of the run's items to match
+  another.
+- Accepting a section or a list accepts every leaf beneath it that has no
+  decision yet. Corrections and removals inside it stay.
+- Clearing an object clears each value in it and removes each list item in it,
+  records included. A removed record goes whole. Added items and filled fields
+  inside the object are deleted.
+- Removing a list item deletes the decisions beneath it. A removed item must
+  be restored before it can be reviewed.
+- Nothing beneath an added record is reviewed on its own.
+- A `null` the run holds for a list can be approved as empty or given items,
+  like a list the run left out. It can't have both.
+- Undoing a path deletes every decision at and beneath it. A removed item
+  comes back. An added item or filled field goes away.
 
-Replace uses the supplied value after target-schema validation: the value is
-coerced to the target slot's declared scalar type and refused when it cannot
-be. This is load-bearing rather than pedantic — a browser submits every edit as
-a string, so without it a numeric field reviewed by a human stores `"23"` where
-the schema promises a number, and the invalid value only surfaces downstream in
-an export. A replace value cannot be JSON `null`; omission uses remove, and `null` is reserved for
-array-element tombstones. Remove is invalid on any LinkML `identifier: true`
-slot. Other remove operations behave by target kind:
+### Simple lists
 
-- object member or array-valued property: delete the property;
-- object-valued property: delete the property and subtree;
-- array element `items[i]`: replace that element with a structural JSON `null`
-  tombstone; never splice or renumber the array;
-- extraction root: reject the remove override.
+A simple list holds single values, such as words or numbers. Each item in the
+base run is approved, corrected or removed on its own. The list is finished
+when every one has a decision. Finishing it means nothing is missing, and no
+extra flag is stored.
 
-A property inside an array item deletes only that property. Array-element
-replace changes the value at the same index. A whole-array replace defines a new
-array and its own indexes. Raw extracted values remain in the immutable run.
+### Identifiers
 
-### Add
+The root record's identifier is the article's ID. It is not reviewed or
+counted. Every other `identifier: true` slot is an ordinary value, except that
+it can't be emptied. litschema also refuses to clear an object that holds one.
+Correcting an identifier does not change references to it elsewhere.
 
-`add` supplies a value the extraction omitted. Its motivating case is a missing
-array entity — the agent found four experiments and a human found a fifth in an
-appendix. Structure is missed more often than a field on structure the agent
-already found, because once the agent is reading an entity it fills that
-entity's slots.
+### Items that move
 
-An add value cannot be JSON `null` and must validate against the slot or item
-class the path names, exactly as replace does. A partially filled entity that
-omits a required slot fails validation and is refused; the schema decides what
-a complete entity is, not the reviewer.
+Deleting an added item moves the later added items up one position. A client
+can send `expected` to say what it thinks is there: the added item's value, or
+`null` for no item. WHEN it is wrong, THEN the server refuses with 409 and
+changes nothing. Without `expected` the server doesn't check. It ignores
+`expected` for fields and for items the base run holds.
 
-Add is permitted at:
+## Derived state
 
-- an array element one position past the raw basis length, appending in order.
-  Successive adds occupy successive indexes. Appended indexes live above the
-  raw basis, so they never collide with tombstones or raw element indexes;
-- a schema-defined property absent from its parent object, where the parent
-  itself resolves.
+For a leaf of the base run:
 
-Add is refused at a path that already resolves — that is a replace — at any
-path under a terminal override, and at the extraction root. It never splices or
-renumbers an array.
+1. WHEN its `values` entry equals the run's value, THEN it is `verified`.
+2. WHEN its `values` entry differs, THEN it is `overridden`.
+3. WHEN it is a removed item or lies beneath one, THEN it is `overridden`.
+4. Otherwise it is `unreviewed`.
 
-Because a human-supplied value has no line-cited reasoning behind it, an add is
-recorded as human-origin and stays distinguishable from an agent value a human
-merely confirmed: the `add` op is itself the record, since no other op can
-produce a value the extraction never had. Carrying that distinction to
-consumers — rendering it in the verifier, and emitting it in the export audit
-sidecar — is not built.
+Added items and filled fields are `overridden`, with the op `add`. A boolean
+never equals a number. A run that isn't the base run has no decisions.
 
-## Canonical hierarchy
+Progress counts the base run's leaves plus the leaves a person added. Added
+items take the place of a `null` list. Empty lists and fields the run left out
+don't count.
 
-A verifying parent covers descendants unless a more specific entry changes
-state or carries a note. Canonical redundancy is exact:
+## Effective document
 
-- an entry is redundant only when it has no note or override, its nearest
-  stored ancestor is also verification without an override, and both name the
-  same reviewer — absorbing a differently attributed entry would reassign one
-  person's work to another;
-- entries with a note or override are never redundant;
-- an empty verification below a container override is invalid, not redundant;
-- canonicalization removes redundant entries but never synthesizes a parent
-  from independently reviewed siblings.
+`litschema export` and `litschema mcp` read one document per article:
 
-Saving parent verification removes only redundant descendant empty
-verifications. It retains descendant overrides and notes.
+1. start from the base run, or the active run when there is no curated file;
+2. use each approved value, and leave out a field whose approved value is
+   `null`;
+3. drop removed items;
+4. append added items and set filled fields.
 
-Example:
+Values nobody has reviewed stay in.
 
-```json
-{
-  "fields": {
-    "experiments[0]": {},
-    "experiments[0].ph": {
-      "override": {"op": "replace", "value": 6.5}
-    },
-    "experiments[0].yield": {
-      "note": "checked against supplement"
-    }
-  }
-}
-```
+## Schema changes
 
-The parent verifies the subtree, `ph` is overridden, and `yield` stays verified
-with a note. Another empty descendant verification would be redundant.
+litschema reads the curated file through the current schema.
 
-## Subtree unreview
+- WHEN an approved value's field is gone, or the value is no longer valid for
+  it, THEN the value stays in the file, is left out of the effective document,
+  and is counted in a warning.
+- The run's own value does not take its place. The field is left out.
+- WHEN none of the items added to a `null` or missing list fit, THEN the list
+  is left out.
+- `litschema validate` lists each such value with the reason. The review app
+  shows the count.
 
-Unreviewing path `p` means the entire `p` subtree becomes unreviewed:
+Export still refuses a run extracted against an older schema unless you pass
+`--allow-stale` (`specs/explore/spec.md`). The values table leaves the same
+values out.
 
-1. remove entries at `p` and below it, including descendant overrides and
-   notes;
-2. if a verifying ancestor covers `p`, remove that ancestor and expand against
-   the raw immutable extraction tree: at each segment from that ancestor to
-   `p`, add verification at the highest sibling nodes not containing `p`;
-3. retain pre-existing overrides and notes outside `p`; do not add an empty
-   verification where a retained explicit entry already preserves coverage;
-4. when `p` is itself an `add` at an array index, also remove the contiguous
-   run of `add` entries after it on that array;
-5. canonicalize using the exact redundancy rule.
+## Validation
 
-Rule 4 is the one place unreviewing removes an entry outside the `p` subtree,
-and it follows from what an append means. `items[n+1]` only has an index
-because `items[n]` is there: leaving it behind produced an entry the effective
-extraction could not place — silently skipped when applying overrides, while
-progress went on counting it as reviewed work. Appends are a stack, so they
-unwind as one.
+`litschema validate` with no target checks every curated file:
 
-This produces one unique minimal frontier. For
-`{"groups":[{"x":1,"y":2},{"x":3}]}` with `groups` verified, unreviewing
-`groups[0].x` stores verification at `groups[0].y` and `groups[1]`. Array
-siblings retain raw indexes. It does not store separate verification for
-`groups[1].x`.
+- its version, shape, keys and reviewers;
+- that `run` names a published run of that article, not an error marker;
+- that no key appears twice in one object;
+- that every entry's `source` or `run` equals the file's `run`;
+- that a value the run holds has a `source`, and a filled field has `run`;
+- that no `values` entry holds a list or object, and no filled field is `null`;
+- that every path is in standard form;
+- that each `values` path names a leaf of the base run, or a field missing
+  from one of its objects;
+- that each `removed` path names a list item in the base run;
+- that each `added` list is a list, `null` or missing in the base run;
+- that a `null` list is not both approved as empty and given items;
+- that nothing sits at or beneath a removed item.
 
-For `{"a":{"x":1,"y":2},"b":3}` with `a` verified, unreviewing `a.x` replaces
-`a` with `a.y` verification. Any entries at or below `a.x` are removed.
+A broken file makes it exit 1. Values that no longer fit the schema are
+warnings.
 
-If the covering ancestor carries a note, the operation requires explicit
-confirmation that the ancestor-scoped note will be discarded. If the covering
-ancestor has a replace/remove override, subtree unreview is rejected because
-the system cannot split that container decision without inventing sibling
-overrides. The user must first edit or clear the container override.
+## Broken files
 
-## Run binding and corrupt files
+A file is broken when litschema can't open or parse it, its version isn't 2
+(version 1 is unsupported), it fails a check above, or its base run is missing
+or is an error marker.
 
-`extraction-runs/<run-id>/review.json` reviews only that run. There is no
-extraction-hash staleness mode. Switching active runs switches the overlay
-consumers see without moving entries.
-
-A valid file with at least one entry is `reviewed`. An unreadable, invalid-shape,
-or invalid-path file is `corrupt`. Corrupt state is never treated as empty:
-
-- review writes and deletes fail without changing the file;
-- if an active run's review becomes corrupt, verifier and export surface an
-  error instead of raw or unreviewed data.
-
-## Toward review transfer between runs
-
-Because a review binds to one immutable run, rerunning an article will one day
-need its reviews carried forward conservatively — copied only where the source
-meaning and target mapping are proven, with everything unproven left for a
-human. That reconciliation workflow is planned multirun work and is
-deliberately not specified here. Re-extraction does create a further
-run and activate it, and `runs activate` can select between published runs;
-what is absent is carrying reviews across them. Run-bound storage is what makes
-that possible later without changing this format.
+- It blocks its own article. The review app shows the reason and is view only,
+  and the server refuses writes with 409.
+- It is never treated as unreviewed. `litschema export` and `litschema mcp`
+  stop and name the article.
+- `litschema status` and `litschema runs list` report it and continue.
+  `runs list` exits 1 at the end.
+- Publishing a run of that article does not activate it.
+- litschema never rewrites it.
+- Removing the file deletes the review, so commit it to git first.
 
 ## User surface
 
-Review endpoints are run-explicit:
+Review endpoints name the article and the run. Each entry is one decision at a
+path in that run. With no `override` it approves the run's value. The
+`override` is `{"op": "replace", "value": ...}` for a correction,
+`{"op": "remove"}` for a cleared value or removed item, and
+`{"op": "add", "value": ...}` for something a person added.
 
-- `GET /api/annotations/{article-id}/{run-id}` returns canonical stored fields
-  and effective state, or explicit corrupt state;
-- `PUT /api/annotations/{article-id}/{run-id}` upserts one path with optional
-  override and note; no override means verify;
-- `DELETE /api/annotations/{article-id}/{run-id}/{path}` unreviews the subtree
-  and accepts the required note-discard confirmation.
+- `GET /api/curation/{article-id}/{run-id}` returns `annotations`, `unfit`,
+  `base_run_id`, `view_only` and `review_error`. `annotations` is `null` for a
+  broken file and empty for a run that isn't the base run.
+- `PUT /api/curation/{article-id}/{run-id}` takes `path`, `override`,
+  `reviewer` and `expected`. Any other key is a 400.
+- `DELETE /api/curation/{article-id}/{run-id}/{path}` undoes the path. It
+  takes `expected` as JSON in the query.
 
-Malformed paths, invalid replacements, invalid or misplaced adds,
-terminal-override descendants fail without changing
-review state.
+The server returns 409 for a run that isn't the base run, a broken file or a
+moved item. It checks these before the schema. A decision that breaks another
+rule here is a 400.
 
 ## Invariants
 
-- One entry exists per exact path.
-- State derives from entry presence, override, and verifying ancestry.
-- Container overrides are terminal.
-- Canonicalization removes only redundant empty verification.
-- Subtree unreview removes target descendants and preserves unaffected sibling
-  state without splitting overrides.
-- Corrupt review is explicit and lifecycle-protected.
-- Array-element removal preserves indexes with a null tombstone.
-- Absence is never review state; only an add makes an omitted field reviewable.
-- Added values validate against the schema and stay identifiable as
-  human-origin.
+- litschema writes the curated file only to record a person's decision, or to
+  fill in a missing reviewer when a person asks.
+- A curated file has one base run, and every entry names it.
+- Only the base run can be reviewed.
+- A schema change, a new run or an upgrade never drops an approved value.
+- A broken file blocks its article and is never read as empty.
 
 ## Test obligations
 
 Implementation coverage must pin:
 
-- exact path parsing, duplicate rejection, run binding, atomic sorted writes,
-  empty-file deletion, and legacy-field rejection;
-- verified/overridden/unreviewed derivation; non-null replacement;
-  identifier-remove refusal; replace/remove by target kind; terminal container
-  overrides; and array tombstone index stability;
-- coercion of a string override to integer, float, and boolean slots, refusal
-  of an uncoercible value with nothing stored, and strings left untouched;
-- optional attribution: absent by default, stored when supplied, rejected when
-  empty, and never absorbed into a differently attributed ancestor;
-- add at an appended array index and at an absent object property; sequential
-  appends; refusal at a resolving path, under a terminal override, at the
-  extraction root, and for a value failing item-class or required-slot
-  validation; non-collision of appended indexes with tombstones; and
-  human-origin marking;
-- exact canonical redundancy, parent save compaction, no parent synthesis from
-  sibling coverage, raw-tree minimal frontier expansion, nested-array sibling
-  selection, and stable raw indexes;
-- subtree unreview for objects and nested arrays, descendant override/note
-  removal, unaffected sibling preservation, note-discard confirmation, and
-  rejection beneath container overrides;
-- corrupt parse/shape/path states, write refusal, and active consumer errors.
+- the file's shape, sorting, deletion when empty, and refusal of each bad
+  shape, including version 1;
+- the first decision picking the base run, 409 for another run, and the last
+  undo freeing the article;
+- accept, correct, clear, fill, add, remove, restore and undo, with type
+  conversion and refusal of values that don't fit;
+- list items decided one by one, and accepting a list keeping its corrections;
+- refusal of blank corrections, blank or repeated added items, an emptied
+  identifier, and clearing an object that holds one;
+- a missing, empty or `null` list taking items, and a `null` list either
+  approved as empty or added to;
+- `expected`: a match accepted, a moved item refused, and no check without it;
+- the effective document and progress, with added items after the run's own;
+- an approved value that no longer fits kept in the file and left out, without
+  the run's value coming back;
+- a git merge of reviews based on two runs reported as broken, for removed,
+  added and filled entries, and a merge on one run staying sound;
+- refusal of a whole object, except as a list item;
+- each validation problem;
+- a broken, unopenable or missing-run file blocking its article, and stopping
+  export with the article named;
+- no write to the curated file from publishing or a schema change.

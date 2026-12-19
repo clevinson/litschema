@@ -253,3 +253,55 @@ solo case to serve the uncommon shared one; removing ORCID support entirely,
 which would have to be rebuilt for dual review and abandons the non-Git user;
 and treating a self-typed identifier as equivalent to Git history, which it is
 not — it carries no timestamp and nothing verifies it.
+
+
+## 2026-12-03 — One curated file per article, based on one run
+
+**Context:** `review.json` lives inside one run. It marks a value as verified
+without storing the value, so nobody can read the reviewed data from that file
+alone, and a re-extraction starts with no review.
+
+An earlier design, never shipped, kept one curated file valid against every
+run at once. It needed an ID for each list item, links from each ID to its
+position in every run, and exports that stopped when a link was missing. It
+did not solve which records match between two runs.
+
+**Decision:** each article has one `curated.json`, version 2, based on one run.
+Paths are positions in that run. The file holds values at leaf paths with the
+run each came from, removed list items, and added list items. The first
+decision picks the base run, and undoing the last one deletes the file. Every
+other run is view only, and the server enforces it. Publishing a run of a
+reviewed article does not activate it.
+
+litschema works out review state and exports by comparing the file with its
+base run. Accepting a section writes one entry per leaf. Members of a simple
+list are approved one by one, because extraction cites and grades each member
+on its own lines. Review notes are gone: the review app could show one and had
+no way to write one.
+
+Every entry names its run: `source` for a value the run holds, `run` for a
+removed item, an added item or a filled field. Without it, git could merge two
+reviews based on different runs with no conflict, and litschema would apply one
+run's positions to the other. A later version can put both keys on an entry, to
+hold a value taken from another run.
+
+This supersedes the 2026-07-14 run-bound overlay, its container semantics and
+review transfer, and the 2026-07-25 `add` op. It reverses the 2026-07-14
+rejection of leaf entries under an approved parent. One entry per path,
+optional attribution, and an explicit corrupt state stay.
+
+**Rationale:** runs never change, so a position in one run is already a stable
+address. Storing the value lets a person read the reviewed dataset in one file.
+One base run means litschema never has to guess that two records are the same.
+The file has both the run and the position, so a script can convert it to
+element IDs later.
+
+**Rejected:** element IDs with origins linking each element to every run, which
+need matching, link repair and blocked exports; overlay copies bound to each
+run, which leave a review behind on re-extraction; seeding the curated file
+with a full copy of a run, which puts machine values in the person's file and
+keeps two copies of every unreviewed value; approving a simple list as one
+value, which drops the citation and grade each member has; converting old
+`review.json` files, since no project holds reviews that need keeping; and
+activating the new run of a reviewed article, which would make every
+re-extracted article view only.

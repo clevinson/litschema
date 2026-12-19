@@ -25,7 +25,9 @@ beside the text. If the text was re-converted after this run was extracted, a
 warning mark beside the Extraction Review heading says so: the cited line
 numbers may be off. The right pane lists the extracted values in document
 order. Each section collapses to a one-line summary of its review status, and
-a section whose fields are all reviewed starts collapsed.
+a section whose fields are all reviewed starts collapsed. When the paper is
+graded, a counter beside the progress shows how many unreviewed values the
+grader flagged. Click it to jump to the next one.
 
 ![Reviewing a paper](assets/audit.png)
 
@@ -37,7 +39,33 @@ Select a value to see its evidence:
 
 Then **verify** the value, **correct** it with a typed editor, or **remove**
 it. Free text edits in a box that grows with the value; Shift+Enter adds a
-line break. Each action writes one entry to the run's `review.json`. Press
-`Esc` to go back to the overview.
+line break. The review app saves each decision in the paper's `curated.json`.
+Press `Esc` to go back to the overview.
+
+### Lists and missing values
+
+Each item in a simple list, such as words or numbers, has its own checkmark.
+In a list of two or more items, the checkmark beside its name accepts what is
+left and keeps your corrections. Checking the last item means nothing is
+missing from the list.
+
+A removed item stays crossed out, and you can restore it. Press **Add item** to
+add to a simple list, or **Add field** to fill in a simple field the run left
+out. The review app refuses blank items and items already in the list.
+
+The review app can't add or remove a whole record yet. It also can't mark an
+empty list, or a field the run left out, as truly empty.
+
+### One run per review
+
+Your first decision on a paper ties its review to that run. If another run is
+active, the page is view only and shows the `litschema runs activate` command
+that brings the reviewed run back. To free the paper for another
+run, make the reviewed run active and undo every decision. Undoing them all
+deletes the review, so commit `curated.json` to git first.
+
+If the paper's `curated.json` is broken, a banner gives the reason and the page
+is view only until you fix or remove the file. Removing it deletes the review,
+so commit the file to git first.
 
 ![Review flow](assets/review.gif)

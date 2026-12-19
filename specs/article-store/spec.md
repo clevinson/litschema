@@ -15,13 +15,13 @@ specified here.
 Live today: the article directory and its `article-metadata.json` manifest, the
 `ArticleFiles` path chokepoint and ID guards, `assemble`, `prepare-text`, the
 run layout (`extraction-runs/<run-id>/`, `run.json`, `active-run.json`), and
-the publish-activates write path — `agent record-extraction` validates the
-staged artifacts, computes the reproduction hashes, publishes atomically, and
-activates complete non-error runs. Every consumer (verifier, export, validate,
-status) resolves articles through the active run.
+the publish write path. `agent record-extraction` validates the staged
+artifacts, computes the reproduction hashes, publishes atomically, and
+activates a complete non-error run unless the article has a curated file. The
+run each command reads is listed under Active selection.
 
-Live today also: `runs list` and `runs activate`, and `review.json` inside
-each run directory as the layout below shows.
+Live today also: `runs list` and `runs activate`, and `curated.json` beside
+the runs as the layout below shows.
 
 ## Layout
 
@@ -33,13 +33,13 @@ data/papers/<article-id>/
   figures/
   prepared-text.json
   active-run.json
+  curated.json
   extraction-runs/
     <run-id>/
       agent-extraction.json
       agent-reasoning.json
       run.json
-      review.json
-      schema/
+      grades/
 ```
 
 `ArticleFiles` is the sole article-id-to-path chokepoint. Article IDs and run
@@ -47,16 +47,18 @@ IDs are single path components; empty values, `.`, `..`, `/`, and `\` are
 invalid. A run ID is framework-generated, opaque, path-safe, and unique within
 its article. Consumers must not derive meaning from its text.
 
-Article-root `agent-extraction.json`, `agent-reasoning.json`, and `review.json`
-are not canonical. Pre-release corpora are rewritten into the run layout by
-their owning repository; the framework does not read both layouts.
+Article-root `agent-extraction.json` and `agent-reasoning.json` are not
+canonical, and neither is a `review.json` inside a run. Pre-release corpora
+are rewritten by their owning repository; the framework does not read both
+layouts.
 
 ## Run boundary and immutability
 
 A published run directory is a complete extraction attempt. The extraction,
-reasoning, and `run.json` payload never change after publication. `review.json`
-is the only mutable file inside a run because it records later human review of
-that immutable payload. Writes to `review.json` remain atomic.
+reasoning, and `run.json` payload never change after publication. Human
+review lives outside the runs, in the article's `curated.json`
+(`specs/reviews/spec.md`), which is the only file a person's decision
+changes. Writes to it are atomic.
 
 An attempt is prepared outside its final run path and published atomically only
 after its required artifacts are present. Failed extraction attempts may be
@@ -171,19 +173,30 @@ extraction. Its target must be a complete, non-error run under the same
 article. A broken pointer is an integrity error; consumers must not guess
 another run. Activation changes only this pointer, never a run.
 
-Publishing a complete non-error run activates it, so the newest successful
-extraction is active by default. `runs activate` reselects an earlier run when
-that default is wrong — a re-extraction that turned out worse than what it
-replaced is otherwise unrecoverable, because a superseded run stays on disk
-but nothing can point at it again.
+Publishing a complete non-error run activates it when the article has no
+curated file, so the newest successful extraction is active by default. WHEN
+the article has a curated file, even a broken one, THEN publishing leaves the
+active pointer alone and `agent record-extraction` says why. `runs activate`
+reselects an earlier run when that default is wrong — a re-extraction that
+turned out worse than what it replaced is otherwise unrecoverable, because a
+superseded run stays on disk but nothing can point at it again.
 
-Verifier and export consumers resolve each article independently.
+Each article resolves on its own:
+
+- `export` and `mcp` read the base run of a reviewed article
+  (`specs/reviews/spec.md`) and the active run otherwise. A broken active
+  pointer doesn't stop them for a reviewed article. `status` takes its decision
+  counts from the base run, and its schema and text checks from the active run.
+- The review app shows the active run. When that isn't the base run, it is
+  view only. The overview's progress comes from the base run.
+- `grade` grades the active run unless `--run` names another. `runs activate`
+  changes only the active run.
 
 ## Run CLI
 
 | command | contract |
 |---|---|
-| `runs list [<article-id>]` | List each run's ID, timestamp, model, schema hash, and active/error/reviewed state. Without an article, list every article's runs. |
+| `runs list [<article-id>]` | List each run's ID, timestamp, model, schema hash, and active/error/reviewed state. `reviewed` marks the base run. Without an article, list every article's runs. A broken curated file is reported and the listing continues, then exits 1. |
 | `runs activate <article-id> <run-id>` | Atomically select a published, complete, non-error run. |
 
 Activation refuses a run that is not published under this article, an
@@ -292,6 +305,8 @@ the record to `DIR/<article-id>.prepared-text.json`.
 - WHEN a run is published, THEN its extraction, reasoning, and metadata are
   complete and thereafter immutable.
 - WHEN a review changes, THEN the run payload and active pointer do not.
+- WHEN an article has a curated file, THEN publishing a run does not change the
+  file or the active pointer.
 - WHEN activation succeeds, THEN `active-run.json` names one complete live run
   from the same article.
 - WHEN the same PDF bytes are assembled twice, THEN no duplicate article is
@@ -317,8 +332,8 @@ Implementation coverage must pin:
   8785 canonicalization when `settings` is present; and `agent: null` for a run
   that invoked no model;
 - publish-activates: a successful publish replaces the active pointer, an
-  error-marker publish does not, and a re-extraction leaves the prior run
-  directory intact and unmodified;
+  error-marker publish and a publish for an article with a curated file do not,
+  and a re-extraction leaves the prior run directory intact and unmodified;
 - `runs activate` reselection, refusal of unknown/error/traversal run IDs with
   an unchanged pointer, and mutation of neither run;
 - `runs list` active/error/reviewed marking, model and schema reporting, and

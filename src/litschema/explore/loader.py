@@ -12,18 +12,16 @@ nested structures.
 from __future__ import annotations
 
 import json
-import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from linkml_runtime.utils.schemaview import SchemaView
 
-from ..articles import (
-    article_files,
-)
+from ..articles import ArticleFiles, article_files
 from ..config import LitSchemaConfig
-from ..reviews import effective_extraction, read_reviews
+from ..curated import ReviewCorruptError, read_curated, review_run
+from ..reviews import effective_extraction, read_reviews, unfit_entries
 from ..schema_resolution import resolve_extraction_schema
 
 
@@ -34,28 +32,6 @@ class LoadSummary:
     overrides_applied: int
     article_columns: list[tuple[str, str]]  # (column_name, sql_type)
     db_path: Path
-
-
-# ── Review-override application (review.json, one entry per field) ────────
-
-
-_PATH_SEG = re.compile(r"(?:^|\.)([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]")
-
-
-def _parse_path(path: str) -> list[str | int]:
-    """Parse `a.b[2].c` (or legacy `.a.b[2].c`) into ['a', 'b', 2, 'c']."""
-    segs: list[str | int] = []
-    for m in _PATH_SEG.finditer(path):
-        if m.group(1) is not None:
-            segs.append(m.group(1))
-        else:
-            segs.append(int(m.group(2)))
-    return segs
-
-
-#: Reviewer sentinel meaning "this field should not exist" (see
-#: specs/reviews/spec.md) — applied as a field removal, never as a value.
-REMOVE_SENTINEL = "__remove__"
 
 
 # ── Schema-driven column-shape derivation ──────────────────────────────────
@@ -162,12 +138,17 @@ def _needs_rebuild(db_path: Path, source_paths: list[Path]) -> bool:
     for p in source_paths:
         if not p.exists():
             continue
-        if p.is_file():
-            if p.stat().st_mtime > db_mtime:
-                return True
+        if p.stat().st_mtime > db_mtime:
+            return True
+        if not p.is_dir():
             continue
+        # A deletion shows up only in its directory's mtime.
         for f in p.rglob("*"):
-            if f.is_file() and f.stat().st_mtime > db_mtime:
+            try:
+                newer = f.stat().st_mtime > db_mtime
+            except OSError:
+                continue
+            if newer:
                 return True
     return False
 
@@ -242,45 +223,61 @@ def build_store(
 
 @dataclass
 class ReviewedRecord:
-    """One article's active run with its review overlay applied."""
+    """One article's review run with its review applied."""
 
     article_id: str
     run: Any
     fields: dict[str, dict]
     data: dict
+    # Curated entries that no longer fit the schema, with the reason.
+    unfit: dict[str, str] = field(default_factory=dict)
 
 
 def iter_reviewed_records(cfg: LitSchemaConfig, id_slot: str | None = None):
-    """Yield a `ReviewedRecord` per article with a valid active extraction.
+    """Yield a `ReviewedRecord` per article, read through its review run.
 
-    Error-marked extractions are skipped; review overrides are applied
-    (including the ``__remove__`` sentinel); when ``id_slot`` is given and
-    absent from a record it is backfilled from the article directory name.
-    This is the single definition of "reviewed records" shared by the explore
-    store and ``litschema export``.
+    Error-marked extractions are skipped; an absent ``id_slot`` is backfilled
+    from the article directory name. A broken curated file or active pointer
+    raises with the article's name. The explore store and ``litschema export``
+    share this definition.
     """
     from ..articles import iter_metadata_paths
-    from ..runs import active_run, is_error_marker
+    from ..runs import BrokenActiveRunError
 
+    try:
+        schema = resolve_extraction_schema(cfg)
+    except Exception:
+        schema = None
     for metadata_path in iter_metadata_paths(cfg):
         article_id = metadata_path.parent.name
-        run = active_run(article_files(cfg, article_id))
-        if run is None:
+        try:
+            item = _reviewed_record(article_files(cfg, article_id), schema)
+        except (ReviewCorruptError, BrokenActiveRunError) as exc:
+            raise type(exc)(f"{article_id}: {exc}") from exc
+        if item is None:
             continue
-        raw = json.loads(run.extraction.read_text())
-        # Same predicate as the publisher: a truthiness test silently dropped
-        # any document whose schema has an `error` slot from the export.
-        if is_error_marker(raw):
-            continue
-        # The overlay is defined by specs/reviews/spec.md and applied there;
-        # a corrupt review must not silently degrade to raw values.
-        fields = read_reviews(run)
-        data = effective_extraction(run, fields) if fields else raw
         # Honor either an in-record id or fall back to the directory name when
         # the schema's id_slot isn't `article_id`.
-        if id_slot and id_slot not in data:
-            data[id_slot] = article_id
-        yield ReviewedRecord(article_id, run, fields, data)
+        if id_slot and id_slot not in item.data:
+            item.data[id_slot] = article_id
+        yield item
+
+
+def _reviewed_record(files: ArticleFiles, schema) -> ReviewedRecord | None:
+    """None when the article has no extraction to read."""
+    from ..runs import is_error_marker
+
+    run = review_run(files)
+    if run is None:
+        return None
+    # Same predicate as the publisher: a truthiness test silently dropped
+    # any document whose schema has an `error` slot from the export.
+    if is_error_marker(json.loads(run.extraction.read_text())):
+        return None
+    fields = read_reviews(run)
+    unfit = unfit_entries(read_curated(files), schema) if schema else {}
+    data = effective_extraction(run, unfit=set(unfit))
+    return ReviewedRecord(files.article_id, run, fields, data, unfit)
 
 
 def load_reviewed_records(

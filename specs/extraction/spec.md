@@ -13,7 +13,7 @@ Live today: `agent prepare-schema-context`, `agent validate-reasoning`,
 `litschema validate`, the extraction and reasoning content contracts, the
 bundled `extract-article` skill, and run publication — `agent
 record-extraction` is the deterministic publisher (validate, hash, publish
-atomically, activate).
+atomically, and activate unless the article has been reviewed).
 
 The bundled skill writes the canonical path form (`experiments[0].ph`, no
 leading dot); the parser and review paths still accept a leading dot, so runs
@@ -130,9 +130,10 @@ and extract again.
 `litschema agent record-extraction <article-id> --run-id <run-id>` finalizes a
 staged attempt and publishes the directory atomically. It does not write
 extraction provenance into `article-metadata.json`. Publishing a complete
-non-error run also activates it; there is no other activation path. Selective
-activation — reruns that stay inactive until chosen — arrives with multirun
-support in a future release.
+non-error run also activates it, unless the article has a curated file. Then
+the run is published, not activated, and the command names the run the review
+is based on, or says the curated file can't be read. `runs activate` selects a
+run by hand (`specs/article-store/spec.md`).
 
 ## Agent contract
 
@@ -202,6 +203,7 @@ Implementation coverage must pin:
   its `text_sha256` does not match `article.md`;
 - skill text forbidding self-described provider/model and assigning
   publication to a dispatching conductor;
-- no manifest provenance write and no implicit rerun activation;
+- no manifest provenance write, and no activation of a new run of a reviewed
+  article;
 - bounded skill repair, article-only evidence, deterministic CLI calls, and
   registry-first metadata backfill.

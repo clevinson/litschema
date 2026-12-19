@@ -67,7 +67,7 @@ The conductor routes by the user's request first and project state second:
   one confirming question. On confirmation the conductor proceeds without
   raising it again. It asks why only when the answer would change the action.
 - A request that breaks an integrity rule is declined with the supported
-  route: no hand-edits to published runs (corrections are review overrides),
+  route: no hand-edits to published runs (corrections go in the review app),
   no publishing an extraction that failed validation, no subagent publishing
   or model the conductor didn't choose, and no invented values or citations.
 
@@ -87,8 +87,8 @@ language.
 3. **Intake:** run offline `assemble` and `prepare-text --all`.
 4. **Pilot:** extract one skimmed article, publish and activate its run, and
    offer to open the verifier. Revising the schema here returns to drafting;
-   re-extracting publishes a new run and activates it, and the earlier run
-   stays on disk.
+   re-extracting publishes a new run, activates it unless the paper has been
+   reviewed, and leaves the earlier run on disk.
 5. **Batch:** extract every article with no active run, or whose active run is
    an error marker, retrying a failed article once before recording it. The
    conductor publishes each run itself with the model it dispatched, so
@@ -139,9 +139,9 @@ remain, complete published runs remain immutable, active selections remain
 valid, and incomplete staging does not appear as a run. Rerunning skips
 articles with an active run and retries missing or error-only articles. A
 schema change after review is a departure from the order: the conductor says
-that every run becomes stale and that re-extracted runs start without the
-existing reviews, which stay on the old runs, and proceeds if the user
-confirms. It does not create a same-schema rerun unless the user asks.
+that every run becomes stale and that reviews stay on the runs they were made
+on, and proceeds if the user confirms. It does not create a same-schema rerun
+unless the user asks.
 
 ## Invariants
 

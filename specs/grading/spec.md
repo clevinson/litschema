@@ -9,7 +9,7 @@ basis and note, and the evidence, and returns per reasoning entry a
 supported by its cited lines. It is not confidence in a verdict; there is no
 verdict. `confidence` is `null` only when the field cannot be judged. Fields
 below 0.9, or null, carry a one-line `issue`. Grades sit beside the immutable
-run like reviews do and never change the extraction.
+run and never change the extraction.
 
 ## Bands
 

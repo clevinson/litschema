@@ -391,7 +391,10 @@ def test_verifier_scopes_review_navigation_to_current_article() -> None:
     assert "countFieldsUnderPath" not in html
     assert "reviewed${flagText}" not in html
     assert " flagged</span>" not in html.lower()
-    assert " flagged`" not in html.lower()
+    # "Flagged" names what the grader flagged, never a reviewer's edit.
+    assert 'id="flag-jump"' in html
+    assert "flaggedReviewPaths().length" in html
+    assert "!controllingAnnotation(path) && flaggedGradeFor(path)" in html
     assert "edited" in html.lower()
     assert "shortCitation" in html
     assert "article.confidence" not in html
@@ -461,7 +464,7 @@ def test_bib_header_has_provenance_badge_and_edit_affordance() -> None:
     assert "applyBibBlock(id," in html
     assert "articleId === state.currentId" in html
     # The article-change handler discards stale fetch batches too.
-    assert "if (id !== state.currentId) return;" in html
+    assert "if (visit !== state.visit) return;" in html
 
 
 def test_bib_header_title_first_layout_with_corporate_author() -> None:
@@ -484,7 +487,7 @@ def test_verifier_surfaces_a_corrupt_review_file() -> None:
     html = STATIC_HTML.read_text()
 
     assert 'id="review-error-warning"' in html
-    assert "state.reviewError = payload?.review_error || null" in html
+    assert "state.reviewError = payload.review_error || null" in html
     assert "renderReviewErrorBanner" in html
     # Staleness is superseded by run binding and must be gone entirely.
     assert "baseStale" not in html
@@ -497,7 +500,7 @@ def test_verifier_reads_and_writes_reviews_against_an_explicit_run() -> None:
     assert "function activeRunId(" in html
     assert "function annotationsUrl(" in html
     # Every annotation URL is built through the run-aware helper.
-    assert "/api/annotations/${id}`" not in html
+    assert "/api/curation/${id}`" not in html
 
 
 def test_annotation_mutations_capture_the_article_id() -> None:
@@ -511,7 +514,7 @@ def test_annotation_mutations_capture_the_article_id() -> None:
     clear = clear[: clear.index("\n}\n")]
     for handler in (save, clear):
         assert "const id = state.currentId;" in handler
-        assert "id !== state.currentId" in handler
+        assert "visit !== state.visit" in handler
 
 
 def test_verifier_renders_placeholder_for_unextracted_articles() -> None:
@@ -594,7 +597,7 @@ def test_inline_edit_has_typed_inputs_and_remove_affordance() -> None:
     assert "inline-edit-remove" in html
     assert 'op: "remove"' in html
     assert "schemaField.kind" in html or "schemaField?.kind" in html
-    assert "(removed)" in html
+    assert "removed-value" in html
     assert "removeInlineEdit" in html
 
 
@@ -863,3 +866,10 @@ def test_overview_has_status_flags_and_sticky_header() -> None:
     assert 'data-sort="confidence"' not in html
     assert "position:sticky" in html.replace(" ", "")
     assert "<h1>litschema verify</h1>" not in html
+
+
+def test_review_notes_are_gone() -> None:
+    html = STATIC_HTML.read_text()
+
+    for removed in ("flag-note-display", "ann.note"):
+        assert removed not in html

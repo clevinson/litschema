@@ -9,26 +9,34 @@ authority for runs, reviews, or schema history.
 ## Implementation status
 
 Live today: `litschema export --format jsonl|csv [--output PATH]
-[--audit-output PATH] [--allow-stale]`. Data output is the all-data view. The
-audit sidecar is live with the provenance, drift and summary keys below, and
-export refuses stale runs as described under Stale runs. Also live: the frozen
+[--audit-output PATH] [--values-output PATH] [--all-runs] [--allow-stale]`.
+Data output is the all-data view. The audit sidecar is live with the
+provenance, drift and summary keys below, and export refuses stale runs as
+described under Stale runs. The values table is live. Also live: the frozen
 DuckDB store and the `litschema mcp` server and its three tools.
 
 Pending: `--view audited`, so there is no audited-data projection yet.
 
 ## Record resolution
 
-For each article, consumers resolve `active-run.json` and read extraction,
-reasoning, metadata, and review from that one run. They never combine artifacts
-from different runs. An article with no active run is skipped and counted. A
-broken active pointer is an integrity error and fails the operation.
+For each article, consumers read extraction, reasoning and metadata from one
+run, called the review run. It is the base run when the article has a curated
+file, and the active run otherwise. They never combine artifacts from different
+runs. An unreviewed article with no active run is skipped.
 
-The review overlay is applied before projection under
-`specs/reviews/spec.md`. Property and container removal omits the property.
-Array-element removal writes a structural JSON `null` tombstone and never
-splices the array. A whole-array replace establishes a new effective array and
-index basis; otherwise indexes remain those of the raw active-run array. Raw
-values remain in the immutable run artifact.
+- WHEN a curated file is broken (`specs/reviews/spec.md`), THEN export and
+  `mcp` stop, name the article, and exit 1.
+- WHEN an unreviewed article's active pointer is broken, THEN they do the same.
+  A reviewed article is read without its pointer.
+- WHEN export refuses, THEN it writes no output and leaves earlier files
+  alone.
+
+The data record is the effective document of `specs/reviews/spec.md`: the
+review run's extraction with the article's curated file applied. Approved
+values replace the run's, cleared values and removed list items are dropped,
+and added items and values are appended. Approved values that no longer fit the
+schema are left out and counted, and the run's own value does not replace them.
+Raw values remain in the immutable run artifact.
 
 ## Stale runs
 
@@ -47,10 +55,13 @@ against. Export checks every included article before writing anything:
 
 WHEN any included article has schema drift and `--allow-stale` is absent, THEN
 export exits 2 before writing data or audit output, names how many runs and
-which articles, and points at `--allow-stale` and `--audit-output`.
+which articles, and points at `--allow-stale` and `--audit-output`. It says to
+re-extract the unreviewed ones. For a reviewed one it says that the review
+keeps this run, and that using a new run means undoing the review first.
 WHEN `--allow-stale` is given, THEN export writes as usual and prints a warning
-with the count. Re-extraction is the fix; the flag is the user saying they
-know.
+with the count. Re-extracting fixes an unreviewed paper. A reviewed paper
+keeps its base run, so it needs the flag until its review is redone on a new
+run.
 WHEN any included article has source drift, THEN export writes as usual and
 prints a warning with the count. The values are what the run extracted; only
 their line citations may be off.
@@ -59,38 +70,21 @@ Each article's audit record says why it is stale under `drift`.
 ## Export views
 
 `litschema export --view all|audited [--format jsonl|csv] [--output PATH]
-[--audit-output PATH] [--allow-stale]` defaults to `--view all`.
+[--audit-output PATH] [--allow-stale]` defaults to
+`--view all`.
 
 ### All-data
 
-All-data contains every active-run extraction value after applying the review
-overlay. Unreviewed values remain present. An element-level remove therefore
-appears as `null` at its original index; a property remove is absent. Because
-structural tombstones may violate the extraction schema's non-null contract,
-all-data is an analysis projection rather than a replacement run artifact.
+All-data contains every review-run value with the curated file applied.
+Unreviewed values remain present. A removed list item is dropped, and a
+cleared property is absent.
 
 ### Audited-data
 
-Audited-data contains only effectively verified or overridden leaves. Ancestor
-verification includes descendants; a terminal container override contributes
-its complete effective replacement or removal. Necessary containers are
-reconstructed.
-
-Arrays use the same effective index basis as all-data. They retain their full
-basis length: an unaudited element and a reviewed element removal both appear as
-structural `null`. The compact audit sidecar distinguishes those cases. A partly
-audited object item contains its audited descendants plus structural identity
-slots.
-
-The root `identifier: true` slot and the identifier slot of each included
-class-valued array item are retained using their effective post-replace values.
-The review contract rejects identifier removal, so export never reconstructs a
-missing identity. Retained identifiers, ancestors, and null placeholders do not
-become reviewed state. Audited output is not a schema-valid replacement
-extraction.
-Articles with neither an audited value nor an explicit remove decision are
-omitted and counted. A remove-only article retains its root identifier in data
-output and its remove decision in audit output.
+Not built. Audited-data contains only values a person approved: verified,
+corrected, or added. Containers needed to hold them are reconstructed, and
+the root identifier is kept. A partly approved list element contains its
+approved values. Articles with no approved value are omitted and counted.
 
 ## Compact audit output
 
@@ -124,57 +118,84 @@ remove-only articles are included:
     "high": 35, "medium": 3, "low": 1, "cannot_verify": 1
   },
   "fields": {
-    "experiments[0]": {},
+    "experiments[0].depth_cm": {},
     "experiments[0].ph": {
       "override": {"op": "replace", "value": 6.5}
     },
     "experiments[4]": {
       "override": {"op": "add", "value": {"id": "E5", "ph": 7.1}}
     }
-  }
+  },
+  "unfit": {}
 }
 ```
 
-Each key comes from one place. `doi` comes from the article's
-`bib_metadata`. `run_id`, `schema_hash`, and `extraction` come from the active
-run's `run.json`, never from the installed litschema. `drift` holds the reason
-the run is stale in each way (see Stale runs), or `null` for a run that still
-matches; `schema` is `null` for every record an export without
-`--allow-stale` writes. `review` counts leaves as
-the verifier does (`review_progress`, identifier slots excluded): `unreviewed`
-when none are reviewed, `complete` when all are, `partial` otherwise. `grade`
-counts bands from the run's current grade (`specs/grading/spec.md`); `flagged`
-is check + low + cannot_verify. A value the store doesn't hold is `null`: no
-DOI, no recorded model, or no current grade. A corrupt review or grade fails
-the export.
+Each key comes from one place. `doi` comes from the article's `bib_metadata`.
+`run_id`, `schema_hash`, and `extraction` come from the review run's
+`run.json`, never from the installed litschema. `drift` holds the reason the
+run is stale in each way (see Stale runs), or `null` for a run that still
+matches; `schema` is `null` for every record an export without `--allow-stale`
+writes. `review` counts leaves as the review app does (`review_progress`, the
+root identifier excluded): `unreviewed` when none are reviewed, `complete` when
+all are, `partial` otherwise. `grade` counts bands from the run's current grade
+(`specs/grading/spec.md`); `flagged` is medium + low + cannot_verify. A value
+the store doesn't hold is `null`: no DOI, no recorded model, or no current
+grade. A broken curated file or grade fails the export.
 
-`fields` is the canonical stored review frontier from
-`specs/reviews/spec.md`. Export never expands parent coverage into redundant
-descendant entries. Data output also never embeds per-leaf audit flags. The
-run ID and schema hash make the sidecar reproducible against the local store and
-Git history.
+`fields` holds the decisions, keyed by base-run paths: `{}` for a verified
+value, and an `override` for a correction (`replace`), a cleared value or
+removed item (`remove`), or something a person supplied (`add`). It is empty
+for an unreviewed article. `unfit` maps each entry that no longer fits the
+schema to the reason. Its keys are value paths, and `added:i` for the i-th
+added entry. Data output never embeds per-leaf audit flags. The run ID and
+schema hash make the sidecar reproducible against the local store and Git
+history.
 
-The `add` op is what distinguishes a human-supplied value from an agent value a
-human confirmed or corrected. No agent reasoning stands behind it, so a
+The `add` op is what distinguishes a human-supplied value from an agent value
+a human confirmed or corrected. No agent reasoning stands behind it, so a
 consumer that requires model-produced values with line citations can exclude
-adds using the sidecar alone, without diffing against the run artifact.
-Human-supplied values are otherwise ordinary audited data and appear in
-audited-data output like any override.
+adds using the sidecar alone.
 
 JSONL data records retain schema-root shape and sorted keys. CSV uses
 schema-derived scalar columns and JSON strings for multivalued or class-valued
-slots. A nested or multivalued audited value preserves placeholder positions as
-literal JSON `null` inside that string, such as `[null,{"id":"b"}]`. An empty CSV cell means the top-level slot is absent; it never represents an
-array placeholder. User replace values cannot be null, so a present top-level
-scalar null cannot occur. Structural null is valid only inside serialized
-arrays. The audit sidecar distinguishes unaudited absence from reviewed
-removal. Repeated export against unchanged active selections and reviews is
+slots. An empty CSV cell means the top-level slot is absent. Repeated export
+against unchanged runs, active selections and curated files is
 byte-deterministic.
+
+## Values table
+
+`--values-output PATH` writes one row per value, in the chosen format, after
+the same refusals as the data output. `--all-runs` covers every published
+non-error run of each included article; without it the table covers the
+review run. `--all-runs` without `--values-output` exits 2.
+
+Columns: `article_id`, `run_id`, `model`, `active`, `path`, `value`, `state`,
+`approved_value`, `basis`, `source_lines`, `note`, `grade_band`,
+`grade_confidence`, `grade_issue`, `reviewer`.
+
+- Rows follow each run's leaves in document order, without the root
+  identifier, then the values a person added.
+- `state` is `verified`, `corrected`, `removed`, `added`, or `unreviewed`.
+  Once an article has a review, only its base run's rows have a `state`; it is
+  empty for other runs. Without a review, every row is `unreviewed`.
+- `approved_value` holds the approved value of a corrected or added row. It is
+  empty for a cleared value, which reads as `corrected`.
+- An approved, corrected or added value that no longer fits the schema has no
+  row, and the run's own value does not take its place. An added record with
+  one such value inside is left out whole. A removed item
+  keeps its row, even when its field is gone from the schema.
+  Unreviewed values and rows of other runs are not checked.
+- `note` is the extractor's note. `active` says whether the row's run is the
+  active run.
+- `basis`, `source_lines` and `note` come from the run's reasoning, and the
+  grade columns from its current grade. Both resolve the exact path, else the
+  nearest ancestor's entry, as the review app does.
+- A value the store does not hold is `null` in JSONL and empty in CSV.
 
 ## DuckDB and MCP
 
 `.litschema/explore.duckdb` is derived and disposable. The `articles` table
-uses the all-data view: one active run per article, identifier backfilled,
+uses the all-data view: one review run per article, identifier backfilled,
 schema scalar slots typed, and nested slots stored as JSON. Review provenance
 is not added to DuckDB while the experimental freeze remains; audited analysis
 uses export.
@@ -193,13 +214,13 @@ concern; required schema provenance in `run.json` does not unfreeze it.
 
 ## Invariants
 
-- Each record comes from exactly one article's active run.
-- Missing active selection is counted; a broken pointer fails loudly.
-- All-data applies overrides without dropping unreviewed values.
-- Audited-data excludes unreviewed leaves and honors inherited coverage.
+- Each record comes from exactly one run of one article: the base run when
+  there is a review, the active run otherwise.
+- A broken curated file fails loudly, as does an unreviewed article's broken
+  pointer.
+- All-data applies the curated file without dropping unreviewed values.
+- Audited-data excludes unreviewed values.
 - Raw run artifacts remain unchanged and recoverable.
-- Audit serialization is the compact canonical frontier, never expanded
-  descendant state.
 - Export is deterministic.
 - A stale run is never exported silently: export refuses schema drift unless
   `--allow-stale`, warns on source drift, and marks both in the audit sidecar.
@@ -209,20 +230,24 @@ concern; required schema provenance in `run.json` does not unfreeze it.
 
 Implementation coverage must pin:
 
-- per-article active-run resolution and mixed run IDs across a corpus;
-- skip/count behavior for no active run and failure for broken pointers;
-- refusal to combine extraction, reasoning, or review from different runs;
-- all-data property/container removal, whole-array replacement, element null
-  tombstones, and stable non-splicing indexes;
-- audited inclusion from exact and parent reviews, terminal container
-  overrides, object reconstruction, shared array basis, unaudited-versus-remove
-  nulls, and structural identity slots;
-- omission of articles with no audited decisions and retention of remove-only
-  articles;
-- compact audit sidecars with run/schema provenance and no expanded leaves;
-- deterministic JSONL and CSV, including literal JSON null placeholders, empty
-  top-level cells, identifier replacement and removal refusal, audit-sidecar
-  disambiguation, summaries, and repeated exports;
+- review-run resolution, including a base run that isn't the active run, and
+  mixed run IDs across a corpus;
+- skipping an unreviewed article with no active run; a broken pointer failing
+  for an unreviewed article and not for a reviewed one;
+- a broken curated file stopping export with the article named and earlier
+  files kept;
+- refusal to combine extraction or reasoning from different runs;
+- all-data with corrected, cleared and added values, removed elements
+  dropped, and added elements appended;
+- audited inclusion of verified, corrected and added values, object
+  reconstruction, and omission of articles with no approved value;
+- audit sidecars with run and schema provenance, the decisions, and unfit
+  entries;
+- deterministic JSONL and CSV, empty top-level cells, summaries, and repeated
+  exports;
+- the values table: one row per leaf with evidence resolved through ancestors,
+  each state, added rows, no row for a value that no longer fits, no state off
+  the base run under `--all-runs`, and refusal of `--all-runs` alone;
 - refusal with exit 2 and no files written when a run's schema hash differs
   from the current schema, export with a warning under `--allow-stale`, a
   warning and no refusal when `article.md` differs from what the run records,
